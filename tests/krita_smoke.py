@@ -147,23 +147,29 @@ def check_toolbox():
             sel.setPixelData(QtCore.QByteArray(b"\xff" * (60 * 60)), 20, 20, 60, 60)
             return sel
 
-        def diagnose(name):
+        def dump_screen(name):
             import base64
+            top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
+            pix = QtWidgets.QApplication.primaryScreen().grabWindow(0, top.x(), top.y(), tool.canvas.width(),
+                                                                    tool.canvas.height())
+            print("DIAG screen", name, pix.size(), "image (20,20)->(80,80) at",
+                  tool.image_to_widget().map(QtCore.QPointF(20, 20)), tool.image_to_widget().map(QtCore.QPointF(80, 80)),
+                  flush=True)
+            buf = QtCore.QBuffer()
+            buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+            pix.toImage().save(buf, "PNG")
+            data = base64.b64encode(bytes(buf.data())).decode()
+            for i in range(0, len(data), 4000):
+                print("IMG", name.replace(" ", "_"), i // 4000, data[i:i + 4000], flush=True)
+
+        def diagnose(name):
             from sam3_magic_wand import config as cfg
             print("DIAG overlay", tool.overlay and (tool.overlay.isVisible(), tool.overlay.geometry(),
                   tool.overlay.testAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)), flush=True)
             print("DIAG current node", doc.activeNode() and (doc.activeNode().name(), doc.activeNode().type()),
                   flush=True)
             print("DIAG later", ants_on_square_edge(), flush=True)
-            top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
-            pix = QtWidgets.QApplication.primaryScreen().grabWindow(0, top.x(), top.y(), tool.canvas.width(),
-                                                                    tool.canvas.height())
-            buf = QtCore.QBuffer()
-            buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
-            pix.toImage().save(buf, "PNG")
-            data = base64.b64encode(bytes(buf.data())).decode()
-            for i in range(0, len(data), 4000):
-                print("IMG", name, "click", i // 4000, data[i:i + 4000], flush=True)
+            dump_screen(name + " click")
             if tool.overlay is not None:
                 tool.overlay.hide()
                 print("DIAG overlay hidden", ants_on_square_edge(), flush=True)
@@ -177,10 +183,10 @@ def check_toolbox():
             except OSError as exc:
                 print("DIAG no plugin.log", exc, flush=True)
 
-        native = Selection()
-        native.select(20, 20, 60, 60, 255)
+        by_select = Selection()
+        by_select.select(20, 20, 60, 60, 255)
         controls = {}
-        for name, make in (("native select()", lambda: doc.setSelection(native)),
+        for name, make in (("native select()", lambda: doc.setSelection(by_select)),
                            ("raw setPixelData", lambda: doc.setSelection(square_by_pixels())),
                            ("helper, no selection yet", lambda: kg.set_document_selection(doc, square_by_pixels(), app)),
                            ("helper, over a selection", lambda: kg.set_document_selection(doc, square_by_pixels(), app))):
@@ -189,6 +195,8 @@ def check_toolbox():
                 QTest.qWait(300)
             make()
             controls[name] = ants_on_square_edge()
+            if name == "native select()" and controls[name] <= 20:
+                dump_screen("native")
             print("Control", name, "ants", controls[name], "selection", doc.selection() and
                   (doc.selection().x(), doc.selection().y(), doc.selection().width(), doc.selection().height()),
                   flush=True)
