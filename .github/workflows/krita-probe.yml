@@ -36,7 +36,7 @@ jobs:
           printf '\n' >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
           cat tests/krita_texture_probe.py >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
           printf '[python]\nenable_sam3_magic_wand=true\n' > ~/.config/kritarc
-          /usr/bin/python3 -c "import numpy as np; from PIL import Image; r=np.random.default_rng(1); a=np.zeros((1000,1600,3)); a[:]=(170,130,90); a[:,1000:]=(90,120,170); a+=r.normal(0,14,a.shape); Image.fromarray(np.clip(a,0,255).astype(np.uint8)).save('/tmp/test.ppm')"
+          /usr/bin/python3 -c "import numpy as np; from PIL import Image; r=np.random.default_rng(1); a=np.zeros((1000,1600,3)); a[:]=(170,130,90); a[:,1000:]=(90,120,170); a+=r.normal(0,8,a.shape); Image.fromarray(np.clip(a,0,255).astype(np.uint8)).save('/tmp/test.ppm')"
           export APPDIR=$PWD/squashfs-root APPIMAGE=$PWD/krita.AppImage  # its Python finds its library from these
           timeout 180s xvfb-run -a -s "-screen 0 1600x1000x24" squashfs-root/AppRun --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result || true
           echo "== RESULT"; grep -aE "PROBE|IMG|Traceback|Error" /tmp/result || true
