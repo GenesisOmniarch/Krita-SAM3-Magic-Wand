@@ -44,6 +44,7 @@ QColor = QtGui.QColor
 QPainter = QtGui.QPainter
 QPen = QtGui.QPen
 QTransform = QtGui.QTransform
+QMouseEvent = QtGui.QMouseEvent
 
 
 def event_pos(ev) -> QPointF:

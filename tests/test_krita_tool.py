@@ -995,9 +995,19 @@ def test_canvas_shows_kritas_magic_wand_cursor(rig):
     rig.canvas.setCursor(Qt.CrossCursor)
     rig.settle()
     assert same_cursor(rig.canvas.cursor(), wand_cursor("replace"))
-    # hovering is not passed on: Krita's tool draws no outline of its own
-    rig.canvas.received.clear()
+    # hovering is not passed on, and Krita's tool is told once that the
+    # pointer is far away: its own outline (a brush circle) is not on the canvas
+    rig.canvas.moves.clear()
+    for x in range(140, 160, 2):
+        rig.mouse(QtCore.QEvent.MouseMove, x, 50, Qt.NoButton, Qt.NoButton)
+    assert len(rig.canvas.moves) <= 1 and all(p.x() < -1000 for p in rig.canvas.moves)
+    # after Krita saw the pointer again (a middle-button pan), once more
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 100, 60, Qt.MiddleButton)
+    rig.mouse(QtCore.QEvent.MouseMove, 110, 60, Qt.NoButton, Qt.MiddleButton)
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 110, 60, Qt.MiddleButton)
+    rig.canvas.moves.clear()
+    rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton)
     rig.mouse(QtCore.QEvent.MouseMove, 152, 50, Qt.NoButton, Qt.NoButton)
-    assert QtCore.QEvent.MouseMove not in rig.canvas.received
+    assert len(rig.canvas.moves) == 1 and rig.canvas.moves[0].x() < -1000
     rig.tool.set_active(False)
     assert rig.canvas.cursor().shape() == Qt.CrossCursor

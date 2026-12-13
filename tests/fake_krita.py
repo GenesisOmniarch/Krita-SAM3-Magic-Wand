@@ -202,10 +202,13 @@ class KisQPainterCanvas(QtWidgets.QWidget):
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self.setMouseTracking(True)
         self.received = []
+        self.moves = []  # where Krita's tool saw the pointer move (it draws its outline there)
 
     def event(self, ev):
         if ev.type() in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease, QtCore.QEvent.KeyPress):
             self.received.append(ev.type())
+        if ev.type() == QtCore.QEvent.MouseMove:
+            self.moves.append(ev.pos())
         return super().event(ev)
 
 

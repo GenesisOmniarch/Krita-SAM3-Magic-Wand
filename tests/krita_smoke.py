@@ -257,6 +257,7 @@ def check_toolbox():
             assert doc.selection() is None
             QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(8, 0))
             QTest.mouseMove(tool.canvas, pos)
+            tool._hover = None  # wait for the preview made here
             wait_for(lambda: tool.hover_view() is not None)
             assert doc.selection() is None
             shown = tool._hover["result"], tool._hover["payload"]

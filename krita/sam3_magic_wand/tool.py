@@ -31,6 +31,7 @@ from .i18n import _
 from .overlay import OP_COLOURS, Overlay, distance, tinted
 from .qt_compat import (
     QColor,
+    QMouseEvent,
     QEvent,
     QObject,
     QPointF,
@@ -187,6 +188,8 @@ class MagicWandTool(QObject):
         self._boundary_cache = None
         self._cursor_before = None  # the canvas cursor of Krita's tool, put back when the tool is off
         self.hide_native_outline = True  # keep the Krita tool's own outline (e.g. a brush circle) away
+        self._outline_parked = False  # Krita's tool was last told the pointer is far off the canvas
+        self._parking = False
         self._click_preview = None  # the preview shown when a click is made: it becomes the click's mask
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
@@ -384,9 +387,12 @@ class MagicWandTool(QObject):
     def eventFilter(self, obj, ev):  # noqa: N802 (Qt API)
         try:
             t = ev.type()
-            if t not in WATCHED or not self.active:
+            if t not in WATCHED or not self.active or self._parking:
                 return False
-            return self._filter(obj, ev, t)
+            taken = self._filter(obj, ev, t)
+            if not taken and (t in MOUSE_EVENTS or t in TABLET_EVENTS or t == ET.Wheel) and obj is self.canvas:
+                self._outline_parked = False  # Krita's tool saw the pointer again
+            return taken
         except Exception:
             log.exception("SAM3 magic wand event handling failed")
             return False
@@ -423,6 +429,25 @@ class MagicWandTool(QObject):
                 c.setCursor(cur)
         except RuntimeError:
             pass
+
+    def _park_outline(self) -> None:
+        """Krita's tool draws its outline (a brush circle ...) where it last
+        saw the pointer, and the pointer's moves are not passed on while this
+        tool is on: tell it, once, that the pointer is far off the canvas."""
+        c = self.canvas
+        if self._outline_parked or c is None:
+            return
+        self._outline_parked = True
+        local = QPointF(-100000.0, -100000.0)
+        ev = QMouseEvent(ET.MouseMove, local, QPointF(c.mapToGlobal(local.toPoint())),
+                         B.NoButton, B.NoButton, M.NoModifier)
+        self._parking = True
+        try:
+            QtWidgets.QApplication.sendEvent(c, ev)
+        except RuntimeError:
+            pass
+        finally:
+            self._parking = False
 
     def _active_canvas(self):
         try:
@@ -519,6 +544,8 @@ class MagicWandTool(QObject):
             self._hover_at(wpos, _mods(ev))
             # Krita's active tool would follow the pointer with its own outline
             # (a brush circle ...): the canvas shows the wand cursor instead
+            if self.hide_native_outline:
+                self._park_outline()
             return self.hide_native_outline
         if t == ET.MouseButtonRelease:
             if self._press is None or ev.button() != self._press["button"]:
@@ -549,6 +576,8 @@ class MagicWandTool(QObject):
             self._hover_at(wpos, _mods(ev))
             # Krita's active tool would follow the pointer with its own outline
             # (a brush circle ...): the canvas shows the wand cursor instead
+            if self.hide_native_outline:
+                self._park_outline()
             return self.hide_native_outline
         if t == ET.TabletRelease:
             if self._press is None:
