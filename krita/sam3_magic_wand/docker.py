@@ -60,12 +60,6 @@ class WandPanel(QtWidgets.QWidget):
         outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(4)
 
-        # on/off + status
-        self.toggle = QtWidgets.QPushButton()
-        self.toggle.setCheckable(True)
-        self.toggle.setMinimumHeight(30)
-        self.toggle.toggled.connect(self.tool.set_active)
-        outer.addWidget(self.toggle)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -225,7 +219,6 @@ class WandPanel(QtWidgets.QWidget):
         outer.addWidget(hlp)
         outer.addStretch(1)
 
-        tool.activeChanged.connect(self._sync_active)
         tool.sessionChanged.connect(self._sync_session)
         tool.statusChanged.connect(self._sync_status)
         self.load()
@@ -253,15 +246,8 @@ class WandPanel(QtWidgets.QWidget):
             self.mock.setChecked(c.get("engine") == "mock")
         finally:
             self._updating = False
-        self._sync_active(self.tool.active)
         self._sync_session()
         self._sync_status(*self.tool.status_text())
-
-    def _sync_active(self, on: bool) -> None:
-        self.toggle.blockSignals(True)
-        self.toggle.setChecked(on)
-        self.toggle.blockSignals(False)
-        self.toggle.setText("🪄 " + (_("Magic wand: ON") if on else _("Magic wand: OFF")))
 
     def _sync_status(self, state: str, text: str) -> None:
         colour = {"ready": "#3a3", "error": "#d33", "loading": "#c90", "starting": "#c90"}.get(state, "#888")

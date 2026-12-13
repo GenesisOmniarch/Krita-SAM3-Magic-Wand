@@ -39,6 +39,7 @@ def test_bundle_contains_everything_to_install(tmp_path):
     with zipfile.ZipFile(tmp_path / f"{top}.zip") as z:
         names = set(z.namelist())
     for need in ("README.md", "LICENSE", "install_windows.bat", "scripts/setup_windows.ps1", "scripts/setup_linux.sh",
+                 "scripts/sam3-constraints.txt",
                  "engine/pyproject.toml", "engine/sam3_wand_engine/__main__.py", "krita/sam3_magic_wand.desktop",
                  "krita/sam3_magic_wand/__init__.py", "docs/protocol.md"):
         assert f"{top}/{need}" in names, need

@@ -297,7 +297,8 @@ def test_docker_panel(rig):
     from sam3_magic_wand.docker import WandPanel
 
     panel = WandPanel(rig.tool)
-    panel.toggle.click()
+    assert not hasattr(panel, "toggle")
+    rig.tool.set_active(True)
     wait(lambda: rig.tool.client.state == "ready")
     assert rig.tool.active
     rig.click(50, 50)
@@ -313,7 +314,7 @@ def test_docker_panel(rig):
     assert m[50, 50] and m[50, 150]
     panel.b_cancel.click()
     assert rig.doc.selection() is None
-    panel.toggle.click()
+    rig.tool.set_active(False)
     assert not rig.tool.active
 
 
@@ -453,10 +454,27 @@ def test_toolbox_sam3_is_independent(rig, monkeypatch):
 
     monkeypatch.setattr(tool, "_TOOL", rig.tool)
     dock = rig.window.toolbox
-    grid = QtWidgets.QScrollArea()
-    dock.setWidget(grid)
-    native = QtWidgets.QToolButton()
-    grid.setWidget(native)
+    class GridLayout(QtWidgets.QVBoxLayout):
+        def hasHeightForWidth(self):
+            return True
+
+    scroll = QtWidgets.QScrollArea()
+    dock.setWidget(scroll)
+    grid = QtWidgets.QWidget()
+    grid.resize(52, 56)
+    scroll.setWidget(grid)
+    layout = GridLayout(grid)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(4)
+    section = QtWidgets.QWidget()
+    section.setFixedSize(52, 26)
+    layout.addWidget(section)
+    navigation = QtWidgets.QWidget()
+    navigation.setFixedSize(52, 26)
+    layout.addWidget(navigation)
+    native = QtWidgets.QToolButton(section)
+    native.setGeometry(0, 0, 26, 26)
+    native.show()
     native.setCheckable(True)
     native.setObjectName("KisToolSelectContiguous")
     group = QtWidgets.QButtonGroup(grid)
@@ -464,12 +482,22 @@ def test_toolbox_sam3_is_independent(rig, monkeypatch):
     native.setChecked(True)
     ext = _make_extension_class()(rig.krita)
     ext.setup()
+    monkeypatch.setattr(rig.window, "createAction", lambda *a: pytest.fail("unexpected menu action"))
     ext.createActions(rig.window)
     schedule_install(rig.window.main, rig.tool)
     wait(lambda: dock.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID))
     sam = dock.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID)
     assert len(dock.findChildren(QtWidgets.QToolButton, SAM3_BUTTON_ID)) == 1
     assert native.isVisible() and sam.isVisible()
+    assert not sam.icon().isNull() and "SAM3" in sam.toolTip()
+    assert sam.pos() == native.mapTo(grid, QtCore.QPoint(26, 0))
+    extra = QtWidgets.QToolButton(section)
+    extra.setGeometry(26, 0, 26, 26)
+    extra.show()
+    section.updateGeometry()
+    wait(lambda: sam.y() >= section.geometry().bottom() + 1)
+    assert not sam.geometry().intersects(navigation.geometry())
+    assert grid.rect().contains(sam.geometry())
     QTest.mouseClick(sam, Qt.LeftButton)
     wait(lambda: rig.tool.client.state == "ready")
     assert rig.tool.active and sam.isChecked() and not native.isChecked()

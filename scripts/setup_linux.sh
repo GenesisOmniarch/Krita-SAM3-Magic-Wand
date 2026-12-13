@@ -33,13 +33,22 @@ cp "$REPO/krita/sam3_magic_wand.desktop" "$PYKRITA/"
 echo "==> venv -> $VENV"
 mkdir -p "$DATA" "$MODELS"
 [ -x "$VENV/bin/python" ] || "$PYTHON" -m venv "$VENV"
-"$VENV/bin/python" -m pip install --upgrade pip wheel
-if [ "$MOCK" = 0 ]; then
-  "$VENV/bin/python" -m pip install torch torchvision --index-url "https://download.pytorch.org/whl/$CUDA"
-  "$VENV/bin/python" -m pip install "https://github.com/facebookresearch/sam3/archive/refs/heads/main.zip"
-  "$VENV/bin/python" -m pip install einops psutil pycocotools "setuptools<81" triton huggingface_hub
+if [ "$MOCK" = 0 ] && ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+  echo "SAM 3 needs NumPy 1.x. Use Python 3.12 and rename the old venv ($VENV) before retrying." >&2
+  exit 1
 fi
-"$VENV/bin/python" -m pip install --upgrade "$REPO/engine"
+"$VENV/bin/python" -m pip install --upgrade pip wheel
+engine_args=()
+if [ "$MOCK" = 0 ]; then
+  constraints="$REPO/scripts/sam3-constraints.txt"
+  engine_args=(-c "$constraints")
+  "$VENV/bin/python" -m pip install --only-binary=:all: -r "$constraints"
+  "$VENV/bin/python" -m pip install -c "$constraints" torch torchvision --index-url "https://download.pytorch.org/whl/$CUDA"
+  "$VENV/bin/python" -m pip install -c "$constraints" "https://github.com/facebookresearch/sam3/archive/refs/heads/main.zip"
+  "$VENV/bin/python" -m pip install -c "$constraints" einops psutil pycocotools "setuptools<81" triton huggingface_hub
+fi
+"$VENV/bin/python" -m pip install --upgrade "${engine_args[@]}" "$REPO/engine"
+"$VENV/bin/python" -m pip check
 
 if [ "$MOCK" = 0 ]; then
   if [ -n "$CKPT" ]; then cp "$CKPT" "$MODELS/sam3.1_multiplex.pt"

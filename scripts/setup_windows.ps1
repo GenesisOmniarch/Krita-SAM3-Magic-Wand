@@ -19,7 +19,7 @@
   powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Download
 #>
 param(
-    [string]$Python = "",              # python.exe 3.12+ to create the venv with (default: py -3.12 / -3.13)
+    [string]$Python = "",              # python.exe 3.12 to create the SAM 3 venv
     [string]$Cuda = "cu128",           # PyTorch CUDA build: cu126, cu128, ...
     [string]$TorchVersion = "",        # e.g. 2.10.0 (default: latest for the CUDA build)
     [string]$Checkpoint = "",          # existing sam3.1_multiplex.pt to copy
@@ -55,9 +55,13 @@ Copy-Item (Join-Path $Repo "krita\sam3_magic_wand.desktop") $PyKrita -Force
 if ($PluginOnly) { Write-Host "done (plug-in only)"; exit 0 }
 
 # ---------------------------------------------------------------------------
-Step "Python 3.12+ for the engine"
+Step "Python for the engine"
+# Check the interpreter that pip will actually use, including during upgrades.
+if (Test-Path $VenvPy) { $Python = $VenvPy }
 if (-not $Python) {
-    foreach ($v in @("3.12", "3.13")) {
+    $versions = @("3.12")
+    if ($Mock) { $versions += "3.13" }
+    foreach ($v in $versions) {
         try {
             $p = (& py "-$v" -c "import sys; print(sys.executable)" 2>$null)
             if ($LASTEXITCODE -eq 0 -and $p) { $Python = $p.Trim(); break }
@@ -65,10 +69,12 @@ if (-not $Python) {
     }
 }
 if (-not $Python) {
-    throw "Python 3.12 was not found. Install it (e.g. 'winget install Python.Python.3.12') or pass -Python C:\path\to\python.exe"
+    throw "Install Python 3.12 (winget install Python.Python.3.12) or pass -Python with its executable path."
 }
 $ver = (& $Python -c "import sys; print('%d.%d' % sys.version_info[:2])").Trim()
-if ([version]$ver -lt [version]"3.12" -and -not $Mock) { throw "SAM 3 needs Python 3.12+, got $ver ($Python)" }
+if ($ver -ne "3.12" -and -not $Mock) {
+    throw "SAM 3 requires NumPy 1.x. Install Python 3.12, close Krita, rename the existing venv folder if present ($Venv), and rerun setup. Found Python $ver."
+}
 Write-Host "    $Python ($ver)"
 
 Step "virtual environment -> $Venv"
@@ -77,12 +83,16 @@ if (-not (Test-Path $VenvPy)) { Run $Python @("-m", "venv", $Venv) }
 Run $VenvPy @("-m", "pip", "install", "--upgrade", "pip", "wheel")
 
 if (-not $Mock) {
+    $constraints = Join-Path $PSScriptRoot "sam3-constraints.txt"
+    Step "Install compatible NumPy and SciPy together"
+    Run $VenvPy @("-m", "pip", "install", "--only-binary=:all:", "-r", $constraints)
+
     Step "PyTorch ($Cuda)"
     $torch = if ($TorchVersion) { "torch==$TorchVersion" } else { "torch" }
-    Run $VenvPy @("-m", "pip", "install", $torch, "torchvision", "--index-url", "https://download.pytorch.org/whl/$Cuda")
+    Run $VenvPy @("-m", "pip", "install", "-c", $constraints, $torch, "torchvision", "--index-url", "https://download.pytorch.org/whl/$Cuda")
 
     Step "SAM 3 and its runtime dependencies"
-    Run $VenvPy @("-m", "pip", "install", $Sam3Source)
+    Run $VenvPy @("-m", "pip", "install", "-c", $constraints, $Sam3Source)
     # SAM 3 imports triton at load time; triton-windows 3.N belongs to torch 2.(N+4)
     $tv = (& $VenvPy -c "import torch; print(torch.__version__.split('+')[0])").Trim()
     $tparts = $tv.Split(".")
@@ -92,11 +102,15 @@ if (-not $Mock) {
         $triton = "triton-windows>=3.$tm,<3.$($tm + 1)"
     }
     Write-Host "    torch $tv -> $triton"
-    Run $VenvPy @("-m", "pip", "install", "einops", "psutil", "pycocotools", "setuptools<81", $triton, "huggingface_hub")
+    Run $VenvPy @("-m", "pip", "install", "-c", $constraints, "einops", "psutil", "pycocotools", "setuptools<81", $triton, "huggingface_hub")
 }
 
 Step "engine (this repository)"
-Run $VenvPy @("-m", "pip", "install", "--upgrade", (Join-Path $Repo "engine"))
+$engineArgs = @("-m", "pip", "install", "--upgrade", (Join-Path $Repo "engine"))
+if (-not $Mock) { $engineArgs += @("-c", $constraints) }
+Run $VenvPy $engineArgs
+Step "Verify installed dependencies"
+Run $VenvPy @("-m", "pip", "check")
 
 # ---------------------------------------------------------------------------
 if (-not $Mock) {
@@ -128,6 +142,6 @@ Write-Host @"
 
 Next steps in Krita:
   1. Settings > Configure Krita > Python Plugin Manager: enable "SAM3 Magic Wand", restart Krita.
-  2. Open an image and click SAM3 in the Toolbox. Select any other tool to leave SAM3.
+  2. Open an image and click the star + 3 icon in the selection tools. Select any other tool to leave SAM3.
   3. Optional settings: Settings > Dockers > "SAM3 Magic Wand".
 "@ -ForegroundColor Green

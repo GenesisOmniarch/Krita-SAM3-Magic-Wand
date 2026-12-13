@@ -15,19 +15,21 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 
 ## はじめに（Windows）
 
-> **v2.0.0 で初回クリック時に `offload_state_to_cpu` エラーが出た場合**
-> v2.0.1 で修正しました。Krita を終了し、v2.0.1 以降の一式 ZIP を展開して `install_windows.bat` を実行してください。モデルはそのまま使えます。プラグインだけの更新ではエンジンは更新されません。
-> リリースに修正版がない場合は [このブランチの ZIP](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/archive/refs/heads/claude/inspiring-feynman-uqg7n7.zip) を展開し、`scripts` 内の `install_windows.bat` を実行できます。
+> **NumPy と SciPy の競合が出た場合（v2.0.1 以前）**
+>
+> Krita を終了し、[最新リリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) の一式 ZIP（v2.0.2 以降）を展開して `install_windows.bat` を実行してください。既存の Python 3.12 環境で NumPy 1.26.4 と SciPy 1.15.3 をまとめて入れ直します。モデルの再配置は不要です。プラグインだけの更新では修復できません。
+>
+> `Found Python 3.13` などと表示された場合は Python 3.12 をインストールし、`%LOCALAPPDATA%\SAM3MagicWand` 内の `venv` だけを `venv-old` など未使用の名前に変更してから、BAT を再実行してください。`models` はそのまま残します。
 
 初回は **プラグインとエンジンの一式 ZIP** と **モデルファイル `sam3.1_multiplex.pt`** の両方が必要です。モデルは ZIP に含まれていません。
 
-動作環境は Krita 5.2 以降（Windows 公式インストーラー版を想定）、NVIDIA GPU（CUDA 12.6 以上）、Krita とは別にインストールした Python 3.12 以上です。Python 3.12 は `winget install Python.Python.3.12` で導入できます。
+動作環境は Krita 5.2 以降（Windows 公式インストーラー版を想定）、NVIDIA GPU（CUDA 12.6 以上）、Krita とは別にインストールした **Python 3.12** です。Python 3.12 は `winget install Python.Python.3.12` で導入できます。
 
 ### 1. 一式 ZIP を展開する
 
 [最新リリースの **Assets**](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) から `SAM3MagicWand-<版>.zip` をダウンロードし、右クリックして「すべて展開」を選びます。展開先に `install_windows.bat` があることを確認してください。
 
-- **初回インストール**には、プラグインとエンジンが両方入った一式 ZIP（v2.0.1 以降）を使います。
+- **初回インストール**には、プラグインとエンジンが両方入った一式 ZIP（v2.0.2 以降）を使います。
 - `-krita-plugin.zip` はプラグインのみの更新用です。`Source code (zip)` は開発用のソースコードです。
 - `SHA256SUMS.txt` には配布 ZIP のチェックサムが記載されています。
 
@@ -50,7 +52,7 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 
 Krita を閉じ、手順 1 で展開した **`install_windows.bat` をダブルクリック**します。手順 2 の場所にモデルがあれば引数は不要です。依存ライブラリのダウンロードには数 GB の通信が発生します。
 
-最後の診断で `checkpoint` 行にモデルのパスが表示され、**`READY`** と出れば準備完了です。`NOT READY` の場合は `NG` の行を確認してください。
+依存関係の検査で `No broken requirements found.` と表示され、最後の診断で `checkpoint` 行にモデルのパスが表示され、**`READY`** と出れば準備完了です。`NOT READY` の場合は `NG` の行を確認してください。
 
 すでにセットアップを済ませ、後からモデルを置いた場合は、コマンドプロンプトで次の診断だけを再実行できます。
 
@@ -62,7 +64,7 @@ venv\Scripts\python.exe -m sam3_wand_engine --check
 ### 4. Krita で有効にして試す
 
 1. Krita を起動し、**設定 → Krita の設定 → Python プラグインマネージャー** で「SAM3 Magic Wand」を有効にして Krita を再起動します。
-2. 画像を開き、ツールボックスの **SAM3** ボタンを押します。標準のマジックワンドは独立して使えます。
+2. 画像を開き、ツールボックスの選択ツールの末尾にある **SAM3** ボタン（水色の点線枠に黄色い星と白い「3」）を押します。標準のマジックワンドは独立して使えます。
 3. 初回はモデルの読み込みに数十秒かかります。画像内の物体をクリックし、輪郭に沿って選択範囲が表示されたら Enter で確定します。
 4. ブラシや標準のマジックワンドなど、別のツールを選ぶと SAM3 が解除されます。
 
@@ -94,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Checkpoint D
 
 ## Linux でのインストール
 
-一式 ZIP を展開し、展開先で次のコマンドを実行します。モデルのパスは実際の保存先に置き換えてください。
+Python 3.12 を用意し、一式 ZIP を展開して次のコマンドを実行します。モデルのパスは実際の保存先に置き換えてください。
 
 ```bash
 bash scripts/setup_linux.sh --checkpoint "/path/to/sam3.1_multiplex.pt"
@@ -137,9 +139,8 @@ bash scripts/setup_linux.sh --checkpoint "/path/to/sam3.1_multiplex.pt"
 物体を何度でも修正できます。選択範囲は結果が出るたびに Krita の選択範囲へ反映され、Krita の Undo
 履歴には標準のマジックワンドと同じく結果ごとに 1 ステップ積まれます。
 
-ツールボックスの **SAM3** から直接選べます。メニュー操作は不要です。
-従来のドッキングパネルと **ツール → スクリプト → SAM3 マジックワンド (オン/オフ)** も使えます。
-ショートカットは **設定 → Krita の設定 → キーボードショートカット** で割り当てられます。
+選択ツールの **SAM3** にカーソルを合わせると「SAM3 マジックワンド」と表示されます。別のツールを選ぶと SAM3 が解除されます。
+v2.0.2 から「ツール → スクリプト」のオン・オフメニューとドッキングパネルの切り替えボタンを削除しました。感度などの設定は従来どおりドッキングパネルで変更できます。
 
 ## 更新
 
@@ -159,6 +160,7 @@ bash scripts/setup_linux.sh --checkpoint "/path/to/sam3.1_multiplex.pt"
 
 | 症状 | 対処 |
 |---|---|
+| 初回クリックで `offload_state_to_cpu` エラー | v2.0.1 で修正済みです。最新の一式 ZIP でエンジンも更新してください。 |
 | 「エンジン用の Python が見つかりません」 | セットアップが完了していません。`install_windows.bat` を実行するか、Docker の「エンジン」欄で Python のパスを指定 |
 | 「エンジンエラー」 | Docker の「ログを表示」(`%LOCALAPPDATA%\SAM3MagicWand\engine.log`)を確認。手順 3 のコマンドで診断 |
 | チェックポイントが見つからない | `%LOCALAPPDATA%\SAM3MagicWand\models\sam3.1_multiplex.pt` に置くか、Docker の「エンジン」欄で指定 |
@@ -202,7 +204,7 @@ Krita (Python プラグイン sam3_magic_wand: PyQt のみ、numpy 不要)
 ## 開発
 
 ```bash
-pip install numpy scipy pillow pytest PyQt5
+python -m pip install -r scripts/sam3-constraints.txt pillow pytest PyQt5
 python -m pytest -q
 python scripts/build_release.py      # dist/ にリリース用 zip と SHA256SUMS.txt を作成
 ```

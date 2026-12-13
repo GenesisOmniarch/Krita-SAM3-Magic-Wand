@@ -1,50 +1,115 @@
-"""Place SAM3 alongside Krita's tool grid in the existing Toolbox dock."""
+"""A selectable SAM3 button in Krita's scrolling selection-tool grid."""
 
 from .i18n import _
+from .icon import wand_icon
 from .kritaglue import SAM3_BUTTON_ID
-from .qt_compat import Qt, QTimer, QtWidgets
+from .qt_compat import QEvent, Qt, QtCore, QTimer, QtWidgets
+
+ET = QEvent.Type
 
 
-class _ToolboxContents(QtWidgets.QWidget):
-    """Keep Krita's scroll area intact. Its private grid rejects addWidget."""
+class _SelectionButton(QtWidgets.QToolButton):
+    """Krita's private SectionLayout rejects addWidget. Use the next grid cell
+    in the same scrolling widget, outside the section's native clipping mask.
+    """
 
-    def __init__(self, dock, grid, tool):
-        super().__init__(dock)
+    def __init__(self, grid, section, native, tool):
+        super().__init__(grid)
         self._tool = tool
+        self._section = section
+        self._native = native
         self._previous = None
-        self._group = grid.findChild(QtWidgets.QButtonGroup)
-        self._layout = QtWidgets.QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(1)
-        self.button = QtWidgets.QToolButton(self)
-        self.button.setObjectName(SAM3_BUTTON_ID)
-        self.button.setText("SAM3")
-        self.button.setToolTip(_("SAM3 Magic Wand"))
-        self.button.setAccessibleName(_("SAM3 Magic Wand"))
-        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.button.setCheckable(True)
-        self.button.setAutoRaise(True)
-        self.button.clicked.connect(self._select)
-        self._layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignCenter)
-        self._orient(dock.size())
-        dock.setWidget(self)
-        self._layout.addWidget(grid, 1)
-        grid.show()
-        self.show()
+        self._group = native.group()
+        self._placing = False
+        self._minimum = grid.minimumSize()
+        self.setObjectName(SAM3_BUTTON_ID)
+        self.setIcon(wand_icon())
+        self.setToolTip(_("SAM3 Magic Wand"))
+        self.setAccessibleName(self.toolTip())
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCheckable(True)
+        self.setAutoRaise(True)
+        self.clicked.connect(self._select)
         tool.activeChanged.connect(self._sync)
         self._sync(tool.active)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._place)
+        for w in [grid, section, *section.findChildren(QtWidgets.QToolButton)]:
+            w.installEventFilter(self)
+        self._place()
 
-    def _orient(self, size):
-        direction = QtWidgets.QBoxLayout.Direction
-        self._layout.setDirection(direction.LeftToRight if size.width() > size.height() else direction.TopToBottom)
+    def eventFilter(self, obj, ev):
+        if not self._placing and ev.type() in (ET.Show, ET.Hide, ET.Move, ET.Resize, ET.LayoutRequest):
+            self._timer.start(0)
+        return False
 
-    def resizeEvent(self, event):
-        self._orient(event.size())
-        super().resizeEvent(event)
+    def _place(self):
+        self._placing = True
+        try:
+            self._position()
+        finally:
+            self._placing = False
+
+    def _position(self):
+        grid = self.parentWidget()
+        layout = grid.layout()
+        # Recompute original geometry so successive relayouts never accumulate offsets.
+        layout.setGeometry(grid.rect())
+        vertical = layout.hasHeightForWidth()
+        rtl = grid.isRightToLeft()
+        buttons = [b for b in self._section.findChildren(QtWidgets.QToolButton) if not b.isHidden()]
+        if not buttons:
+            self.hide()
+            return
+        def order(b):
+            r = b.geometry()
+            x = -r.x() if rtl else r.x()
+            return (r.y(), x) if vertical else (x, r.y())
+
+        last = max(buttons, key=order)
+        self.setIconSize(last.iconSize())
+        cell = QtCore.QRect(last.mapTo(grid, QtCore.QPoint()), last.size())
+        dx = -cell.width() if rtl else cell.width()
+        dy = cell.height()
+        slot = cell.translated(dx, 0) if vertical else cell.translated(0, dy)
+        sections = [layout.itemAt(i).widget() for i in range(layout.count())]
+        sections = [w for w in sections if w is not None and not w.size().isEmpty()]
+        following = sections[sections.index(self._section) + 1:]
+        occupied = any(slot.intersects(b.geometry().translated(w.pos()))
+                       for w in following for b in w.findChildren(QtWidgets.QToolButton) if not b.isHidden())
+        if not grid.rect().contains(slot) or occupied:
+            # A full row needs one extra cell before the navigation section.
+            # Compact mode may share the last row with navigation. Keep that row intact.
+            end = self._section.geometry()
+            if any(w.geometry().intersects(end) for w in following):
+                end = following[-1].geometry()
+                following = []
+            if vertical:
+                slot.moveTopLeft(QtCore.QPoint(grid.width() - cell.width() if rtl else 0, end.bottom() + 1))
+            else:
+                slot.moveTopLeft(QtCore.QPoint(end.left() + dx if rtl else end.right() + 1, 0))
+            for w in following:
+                w.move(w.x() + (0 if vertical else dx), w.y() + (dy if vertical else 0))
+        # Let the native scroll area include any extra row in its scroll range.
+        bounds = QtCore.QRect(slot)
+        for w in sections:
+            bounds = bounds.united(w.geometry())
+        minimum = QtCore.QSize(self._minimum)
+        if vertical:
+            minimum.setHeight(max(minimum.height(), bounds.bottom() + 1))
+        else:
+            minimum.setWidth(max(minimum.width(), bounds.width()))
+        if grid.minimumSize() != minimum:
+            grid.setMinimumSize(minimum)
+            self._timer.start(0)
+        self.setGeometry(slot)
+        self.show()
+        self.raise_()
 
     def _select(self):
         self._tool.set_active(True)
-        self.button.setChecked(True)
+        self.setChecked(True)
 
     def _sync(self, on):
         # Join the exclusive group only while selected. Restore the visual
@@ -53,32 +118,36 @@ class _ToolboxContents(QtWidgets.QWidget):
         if group is not None and group.exclusive():
             if on:
                 self._previous = group.checkedButton()
-                self.button.setChecked(False)
-                group.addButton(self.button)
-            elif self.button.group() is group:
-                group.removeButton(self.button)
+                self.setChecked(False)
+                group.addButton(self)
+            elif self.group() is group:
+                group.removeButton(self)
                 if group.checkedButton() is None and self._previous in group.buttons():
                     self._previous.setChecked(True)
                 self._previous = None
-        self.button.setChecked(on)
+        self.setChecked(on)
 
 
 def schedule_install(main, tool):
-    if main is None:
+    if main is None or main.findChild(QTimer, SAM3_BUTTON_ID + "_install") is not None:
         return
+    # Do not time out while Krita loads resources or waits for the first document.
     timer = QTimer(main)
-    timer.setInterval(150)
-    attempts = 0
+    timer.setObjectName(SAM3_BUTTON_ID + "_install")
+    timer.setInterval(300)
 
     def install():
-        nonlocal attempts
-        attempts += 1
-        dock = main.findChild(QtWidgets.QDockWidget, "ToolBox")
-        if dock is not None and dock.widget() is not None:
-            if not dock.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID):
-                _ToolboxContents(dock, dock.widget(), tool)
-        elif attempts < 30:
+        native = main.findChild(QtWidgets.QToolButton, "KisToolSelectContiguous")
+        if native is None:
             return
+        section = native.parentWidget()
+        grid = section.parentWidget() if section is not None else None
+        if grid is None or grid.layout() is None:
+            return
+        if not any(grid.layout().itemAt(i).widget() is section for i in range(grid.layout().count())):
+            return
+        if grid.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID) is None:
+            _SelectionButton(grid, section, native, tool)
         timer.stop()
         timer.deleteLater()
 

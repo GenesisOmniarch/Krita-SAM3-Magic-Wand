@@ -1,0 +1,4 @@
+# Resolve both together before installing torchvision or SAM 3.
+# SAM 3 requires NumPy <2. Both pins have CPython 3.12 Windows wheels.
+numpy==1.26.4
+scipy==1.15.3

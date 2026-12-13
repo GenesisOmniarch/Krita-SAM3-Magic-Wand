@@ -13,9 +13,6 @@ import os
 _JA = {
     # actions / docker
     "SAM3 Magic Wand": "SAM3 マジックワンド",
-    "SAM3 Magic Wand (on/off)": "SAM3 マジックワンド (オン/オフ)",
-    "Magic wand: ON": "マジックワンド: オン",
-    "Magic wand: OFF": "マジックワンド: オフ",
     "Mode": "モード",
     "Object": "オブジェクト",
     "All similar": "類似をすべて",
