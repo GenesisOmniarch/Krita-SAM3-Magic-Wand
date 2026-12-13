@@ -204,6 +204,35 @@ def check_toolbox():
                   (doc.selection().x(), doc.selection().y(), doc.selection().width(), doc.selection().height()),
                   flush=True)
         print("Display selection action", app.action("toggle_display_selection"), flush=True)
+        # How this Krita keeps a selection that is set (probes, no assertions).
+        doc.setSelection(None)
+        QTest.qWait(300)
+        probe = square_by_pixels()
+        doc.setSelection(probe)
+        probe.select(150, 50, 5, 5, 255)
+        print("Probe: document keeps the set object", bytes(doc.selection().pixelData(152, 52, 1, 1))[0] > 0, flush=True)
+        live = doc.selection()
+        live.select(160, 50, 5, 5, 255)
+        print("Probe: selection() is the live one", bytes(doc.selection().pixelData(162, 52, 1, 1))[0] > 0, flush=True)
+
+        def toggle():
+            app.action("toggle_display_selection").trigger()
+            app.action("toggle_display_selection").trigger()
+
+        def live_invert(with_toggle):
+            doc.setSelection(square_by_pixels())
+            live = doc.selection()
+            live.invert()
+            live.invert()
+            if with_toggle:
+                toggle()
+
+        for name, make in (("set, invert selection(), toggle", lambda: live_invert(True)),
+                           ("set, invert selection()", lambda: live_invert(False))):
+            doc.setSelection(None)
+            QTest.qWait(300)
+            make()
+            print("Variant", name, "ants", ants_on_square_edge(), flush=True)
         doc.setSelection(None)
         QTest.qWait(300)
         assert controls["native select()"] > 20, controls  # the screenshot can see ants at all
