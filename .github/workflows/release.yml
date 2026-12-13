@@ -14,8 +14,6 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends krita python3-pyqt5 xvfb xauth
-          sed -i '/self.setGeometry(slot)/i\        self.calls = getattr(self, "calls", 0) + 1\n        if self.calls < 5:\n            print("STATS", self.calls, grid.size(), minimum, slot, [(w.objectName(), w.geometry()) for w in sections], [w.objectName() for w in following], flush=True)' krita/sam3_magic_wand/toolbox.py
-          sed -i '/assert grid.childAt/i\        print("BEFORE", button.calls, grid.size(), grid.minimumSize(), flush=True)\n        button._place()\n        print("AFTER", button.calls, grid.size(), grid.minimumSize(), flush=True)' tests/krita_smoke.py
           mkdir -p ~/.config ~/.local/share/krita/pykrita
           cp -r krita/* ~/.local/share/krita/pykrita/
           printf '\n' >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
