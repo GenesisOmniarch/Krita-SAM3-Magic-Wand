@@ -977,3 +977,27 @@ def test_clicked_selection_shows_marching_ants(rig, mode, krita6):
     rig.click(150, 50)  # a fresh replace
     assert rig.sel()[50, 150] and not rig.sel()[50, 50]
     assert rig.doc.ants_ok
+
+
+def test_canvas_shows_kritas_magic_wand_cursor(rig):
+    from sam3_magic_wand.cursor import same_cursor, wand_cursor
+
+    rig.canvas.setCursor(Qt.CrossCursor)  # what Krita's current tool shows
+    start(rig)
+    assert same_cursor(rig.canvas.cursor(), wand_cursor("replace"))
+    assert not wand_cursor("replace").pixmap().isNull()
+    # the operation a click would do, as Krita's wand shows it
+    rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton, Qt.ShiftModifier)
+    assert same_cursor(rig.canvas.cursor(), wand_cursor("add"))
+    rig.mouse(QtCore.QEvent.MouseMove, 151, 50, Qt.NoButton, Qt.NoButton)
+    assert same_cursor(rig.canvas.cursor(), wand_cursor("replace"))
+    # Krita's tool putting its own cursor back does not stick
+    rig.canvas.setCursor(Qt.CrossCursor)
+    rig.settle()
+    assert same_cursor(rig.canvas.cursor(), wand_cursor("replace"))
+    # hovering is not passed on: Krita's tool draws no outline of its own
+    rig.canvas.received.clear()
+    rig.mouse(QtCore.QEvent.MouseMove, 152, 50, Qt.NoButton, Qt.NoButton)
+    assert QtCore.QEvent.MouseMove not in rig.canvas.received
+    rig.tool.set_active(False)
+    assert rig.canvas.cursor().shape() == Qt.CrossCursor

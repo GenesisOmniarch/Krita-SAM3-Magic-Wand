@@ -25,6 +25,7 @@ import zlib
 from . import kritaglue as kg
 from .backend import ERROR, LOADING, P_HOVER, P_IMAGE, P_MASK, READY, STARTING, STOPPED, EngineClient
 from .config import Config
+from .cursor import same_cursor, wand_cursor
 from .document import SENSITIVITY_SCALE, SelectionDocument
 from .i18n import _
 from .overlay import OP_COLOURS, Overlay, distance, tinted
@@ -73,7 +74,7 @@ ET = QEvent.Type
 MOUSE_EVENTS = {ET.MouseButtonPress, ET.MouseButtonRelease, ET.MouseMove, ET.MouseButtonDblClick}
 TABLET_EVENTS = {ET.TabletPress, ET.TabletMove, ET.TabletRelease}
 KEY_EVENTS = {ET.KeyPress, ET.KeyRelease, ET.ShortcutOverride}
-OTHER_EVENTS = {ET.Leave, ET.Enter, ET.Resize, ET.Wheel, ET.FocusIn, ET.FocusOut}
+OTHER_EVENTS = {ET.Leave, ET.Enter, ET.Resize, ET.Wheel, ET.FocusIn, ET.FocusOut, ET.CursorChange}
 WATCHED = MOUSE_EVENTS | TABLET_EVENTS | KEY_EVENTS | OTHER_EVENTS
 
 K = Qt.Key
@@ -184,6 +185,8 @@ class MagicWandTool(QObject):
         self._tracking_before = None
         self._hover_errors = 0
         self._boundary_cache = None
+        self._cursor_before = None  # the canvas cursor of Krita's tool, put back when the tool is off
+        self.hide_native_outline = True  # keep the Krita tool's own outline (e.g. a brush circle) away
         self._click_preview = None  # the preview shown when a click is made: it becomes the click's mask
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
@@ -311,6 +314,8 @@ class MagicWandTool(QObject):
         self.window, self.view, self.canvas = win, view, canvas
         self._tracking_before = canvas.hasMouseTracking()
         canvas.setMouseTracking(True)
+        self._cursor_before = canvas.cursor()
+        self._show_cursor()
         self.overlay = Overlay(self, canvas)
         self._last_xform = None
 
@@ -323,6 +328,12 @@ class MagicWandTool(QObject):
             except RuntimeError:
                 pass
         self._tracking_before = None
+        if self.canvas is not None and self._cursor_before is not None:
+            try:
+                self.canvas.setCursor(self._cursor_before)
+            except RuntimeError:
+                pass
+        self._cursor_before = None
         if self.overlay is not None:
             try:
                 self.overlay.hide()
@@ -401,6 +412,18 @@ class MagicWandTool(QObject):
             return self.canvas is obj
         return False
 
+    def _show_cursor(self) -> None:
+        """Krita's magic wand cursor, for the operation a click would do."""
+        c = self.canvas
+        if c is None or not self.active:
+            return
+        cur = wand_cursor(self._hover_mods_op)
+        try:
+            if not same_cursor(c.cursor(), cur):
+                c.setCursor(cur)
+        except RuntimeError:
+            pass
+
     def _active_canvas(self):
         try:
             win = self.krita.activeWindow()
@@ -436,6 +459,11 @@ class MagicWandTool(QObject):
                 # mouse events made up from the pen we already handled
                 return t != ET.MouseMove
             return self._mouse(ev, t, wpos)
+        if t == ET.CursorChange:
+            if obj is self.canvas:
+                # Krita's tool sets its own cursor (on enter, on key presses ...)
+                QTimer.singleShot(0, self._show_cursor)
+            return False
         if t == ET.Resize and obj is self.canvas and self.overlay is not None:
             self.overlay.follow_canvas()
         elif t == ET.Leave and obj is self.canvas:
@@ -487,9 +515,11 @@ class MagicWandTool(QObject):
                 return True
             if ev.buttons() or self._held_keys:
                 self._clear_hover()
-            else:
-                self._hover_at(wpos, _mods(ev))
-            return False
+                return False
+            self._hover_at(wpos, _mods(ev))
+            # Krita's active tool would follow the pointer with its own outline
+            # (a brush circle ...): the canvas shows the wand cursor instead
+            return self.hide_native_outline
         if t == ET.MouseButtonRelease:
             if self._press is None or ev.button() != self._press["button"]:
                 return self._press is not None
@@ -515,9 +545,11 @@ class MagicWandTool(QObject):
                 return True
             if ev.buttons() or self._held_keys:
                 self._clear_hover()
-            else:
-                self._hover_at(wpos, _mods(ev))
-            return False
+                return False
+            self._hover_at(wpos, _mods(ev))
+            # Krita's active tool would follow the pointer with its own outline
+            # (a brush circle ...): the canvas shows the wand cursor instead
+            return self.hide_native_outline
         if t == ET.TabletRelease:
             if self._press is None:
                 return False
@@ -1182,6 +1214,7 @@ class MagicWandTool(QObject):
             self._clear_hover()
             return
         self._hover_mods_op = self._hover_op(mods)
+        self._show_cursor()
         if tuple(mods) != self._hover_mods:
             self._hover_mods = tuple(mods)
             self._hover_sent_wpos = None  # another op makes another object: ask again
@@ -1307,6 +1340,7 @@ class MagicWandTool(QObject):
         if idx is not None:
             mods[idx] = ev.type() == ET.KeyPress
         self._hover_mods_op = self._hover_op(tuple(mods))
+        self._show_cursor()
         if tuple(mods) != self._hover_mods:
             self._hover_mods = tuple(mods)
             self._refresh_hover_request()  # another op makes another object: ask again

@@ -214,6 +214,40 @@ def check_toolbox():
         assert controls["raw setPixelData"] < 5, controls  # the bug: a selection without ants
         assert controls["helper, no selection yet"] > 20, controls
         assert controls["helper, over a selection"] > 20, controls
+        # The canvas shows Krita's own magic wand cursor, and no outline of
+        # the Krita tool that was active before (the brush circle).
+        from sam3_magic_wand.cursor import same_cursor, wand_cursor
+
+        it = QtCore.QDirIterator(":/", QtCore.QDirIterator.IteratorFlag.Subdirectories)
+        names = []
+        while it.hasNext():
+            n = it.next()
+            if "contiguous_selection_cursor" in n:
+                names.append(n)
+        print("Wand cursor resources", sorted(names), flush=True)
+
+        def stray_dark_pixels(name):
+            if tool.overlay is not None:
+                tool.overlay.hide()
+            QTest.qWait(400)
+            top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
+            img = QtWidgets.QApplication.primaryScreen().grabWindow(
+                0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height()).toImage()
+            dark = sum(1 for y in range(0, img.height(), 2) for x in range(0, img.width(), 2)
+                       if img.pixelColor(x, y).lightness() < 70)
+            if dark:
+                dump_screen(name)
+            if tool.overlay is not None:
+                tool.overlay.show()
+            return dark
+
+        for step in range(6):
+            QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(100 + step * 5, 40))
+            QTest.qWait(30)
+        QTest.qWait(300)
+        print("Canvas cursor is the wand", same_cursor(tool.canvas.cursor(), wand_cursor(tool._hover_mods_op)),
+              tool.canvas.cursor().shape(), not wand_cursor().pixmap().isNull(), flush=True)
+        print("Dark pixels of another tool's outline", stray_dark_pixels("outline"), flush=True)
         for action in ("intersect", "subtract", "replace"):
             if action != "intersect":
                 tool.finish()
