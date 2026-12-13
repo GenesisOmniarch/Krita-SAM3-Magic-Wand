@@ -528,7 +528,7 @@ class Service:
 
     # -- single object masks (used by the Krita plug-in) -----------------------
 
-    def object_mask(self, req: dict) -> tuple[dict, bytes]:
+    def object_mask(self, req: dict, boundary_mask: bytes = b"") -> tuple[dict, bytes]:
         """Mask of one selection object, cropped to where it is non-zero.
 
         Request::
@@ -544,9 +544,9 @@ class Service:
         image pixels x ``scale``), followed by an equally sized edge plane when
         ``output.edge`` is true.
         """
-        return self._run(self._object_mask, req)
+        return self._run(self._object_mask, req, boundary_mask)
 
-    def _object_mask(self, req: dict) -> tuple[dict, bytes]:
+    def _object_mask(self, req: dict, boundary_mask: bytes) -> tuple[dict, bytes]:
         t0 = time.perf_counter()
         if "image_id" not in req:
             raise RequestError("image_id is required")
@@ -576,7 +576,13 @@ class Service:
         crop = None  # (bool mask, x0, y0)
         color_alpha = None
         if kind in ("color", "boundary"):
-            plane = color_selection(e.rgb, o, e.width, e.height)
+            limit = None
+            if boundary_mask:
+                h, w = e.rgb.shape[:2]
+                if len(boundary_mask) != w * h:
+                    raise RequestError("selection boundary must match the captured image")
+                limit = np.frombuffer(boundary_mask, np.uint8).reshape(h, w)
+            plane = color_selection(e.rgb, o, e.width, e.height, limit)
             color_alpha = resize_nearest(plane, oh, ow)
             bounds = bbox_of(color_alpha > 0)
             if bounds:

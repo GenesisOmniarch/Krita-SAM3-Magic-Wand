@@ -146,7 +146,7 @@ class Worker:
         return self.service.prepare(str(params.get("image_id")))
 
     def m_object_mask(self, params, payload):
-        return self.service.object_mask(params)
+        return self.service.object_mask(params, payload)
 
     def m_release(self, params, payload):
         return self.service.release(str(params.get("image_id")))

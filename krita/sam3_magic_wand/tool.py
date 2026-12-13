@@ -109,6 +109,7 @@ class Session:
         self.doc = SelectionDocument()
         self.masks: dict = {}  # object id -> (key, Selection | None, result)
         self.requested: dict = {}  # object id -> key in flight
+        self.boundary_mask = None
         self.applied_limit = False
         self.applied = None  # composition last written to Krita
         self.applied_bounds = None
@@ -589,9 +590,25 @@ class MagicWandTool(QObject):
 
     def _with_color_options(self, obj):
         if obj["type"] in ("color", "boundary"):
+            obj["selection_boundary"] = self.config.get("limit_selection")
             for name in ("tolerance", "spread", "contiguous", "boundary", "gap"):
                 obj[name] = self.config.get(name)
         return obj
+
+    def _boundary_mask(self, obj, image):
+        if not obj.get("selection_boundary"):
+            return b""
+        session = self.session
+        if session is not None and session.boundary_mask is not None:
+            return session.boundary_mask
+        selection = session.original if session else self._doc().selection()
+        if kg.is_empty_selection(selection):
+            return b""
+        mask = kg.selection_plane(selection, image.width, image.height,
+                                  image.params["width"], image.params["height"])
+        if session is not None:
+            session.boundary_mask = mask
+        return mask
 
     def click(self, x, y, right=False, shift=False, alt=False, ctrl=False) -> None:
         """A click at image pixel (x, y)."""
@@ -827,6 +844,7 @@ class MagicWandTool(QObject):
             self.client.submit(
                 "object_mask",
                 params,
+                payload=self._boundary_mask(o, s.image),
                 callback=functools.partial(self._on_mask, s, o["id"], key),
                 slot=("mask", s.name, o["id"]),
                 priority=P_MASK,
@@ -1025,7 +1043,8 @@ class MagicWandTool(QObject):
             "output": {"mode": "preview", "max_side": HOVER_MAX_SIDE, "edge": True},
             "ephemeral": True,
         }
-        self.client.submit("object_mask", params, callback=functools.partial(self._on_hover, img.image_id, gen), slot="hover", priority=P_HOVER)
+        self.client.submit("object_mask", params, payload=self._boundary_mask(obj, img),
+                           callback=functools.partial(self._on_hover, img.image_id, gen), slot="hover", priority=P_HOVER)
 
     def _on_hover(self, image_id, gen, ok, result, payload, error) -> None:
         if not ok or not self.active or self.image is None or image_id != self.image.image_id:

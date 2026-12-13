@@ -21,8 +21,8 @@ jobs:
           grep -F 'Overwriting plugin:' /tmp/import.log
           test -f ~/.local/share/krita/pykrita/sam3_magic_wand/_engine/sam3_wand_engine/engines/sam31.py
           printf '\n' >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
-          cat tests/krita_smoke.py >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
+          sed '/print("Option geometry"/i\        buf=QtCore.QBuffer()\n        buf.open(QtCore.QIODevice.WriteOnly)\n        panel.grab().save(buf, "PNG")\n        print("PANEL", bytes(buf.data().toBase64()).decode(), flush=True)' tests/krita_smoke.py >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
           printf '[python]\nenable_sam3_magic_wand=true\n' > ~/.config/kritarc
           printf 'P3\n1 1\n255\n255 0 0\n' > /tmp/test.ppm
-          timeout 50s xvfb-run -a krita --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result
+          LANGUAGE=ja SAM3_WAND_LANG=ja timeout 50s xvfb-run -a krita --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result
           grep -F 'Krita toolbox smoke test passed' /tmp/result

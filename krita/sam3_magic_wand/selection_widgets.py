@@ -27,6 +27,15 @@ def icon_button(name, title, fallback):
     b.setText(fallback)
     if name == "sam3-object":
         b.setIcon(wand_icon())
+    elif name == "sam3-similar":
+        pixmap = QtGui.QPixmap(36, 36)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QtGui.QPainter(pixmap)
+        icon = wand_icon()
+        icon.paint(painter, QtCore.QRect(0, 0, 24, 24))
+        icon.paint(painter, QtCore.QRect(12, 12, 24, 24))
+        painter.end()
+        b.setIcon(QtGui.QIcon(pixmap))
     else:
         try:
             from krita import Krita
@@ -84,6 +93,7 @@ def section(layout, key, title, controls=None):
         row = QtWidgets.QFormLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
+        row.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         row.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         row.addRow(label, controls)
         layout.addLayout(row)
@@ -101,16 +111,14 @@ class SliderSpin(QtWidgets.QDoubleSpinBox):
         self.setAccessibleName(prefix.rstrip(": ："))
         self.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.setKeyboardTracking(False)
+        self.lineEdit().setStyleSheet("QLineEdit {background-color: transparent;}")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.lineEdit().setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._dragging = False
         self.editingFinished.connect(self._end_edit)
-        self.valueChanged.connect(self.update_value)
-
-    def update_value(self, value):
-        self.update()
+        self.valueChanged.connect(lambda _: self.update())
 
     def _end_edit(self):
         self.lineEdit().setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)

@@ -159,3 +159,17 @@ def test_boundary_gap_does_not_leak_or_thicken_lines(gap):
     obj["gap"] = gap
     m = color_selection(rgb, obj, 20, 20)
     assert m[:10].all() and not m[10:].any()
+
+
+def test_spread_in_boundary_mode_and_gap_in_color_mode():
+    from sam3_wand_engine.imaging import color_selection
+
+    rgb = np.full((20, 20, 3), 255, np.uint8)
+    rgb[10] = 0
+    rgb[10, 8] = 255
+    rgb[2, 3] = 120
+    obj = {"type": "color", "points": [[5, 5, 1]], "gap": 1}
+    assert not color_selection(rgb, obj, 20, 20)[14, 5]
+    obj.update(type="boundary", spread=0)
+    a = color_selection(rgb, obj, 20, 20)
+    assert 0 < a[2, 3] < a[5, 5] == 255
