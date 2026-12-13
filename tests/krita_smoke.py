@@ -231,8 +231,32 @@ def check_toolbox():
             if with_toggle:
                 toggle()
 
+        def live_invert_then(after):
+            doc.setSelection(square_by_pixels())
+            live = doc.selection()
+            live.invert()
+            live.invert()
+            after()
+
+        def slow_toggle():
+            app.action("toggle_display_selection").trigger()
+            QTest.qWait(200)
+            app.action("toggle_display_selection").trigger()
+
+        def mode_toggle():
+            act = app.action("toggle-selection-overlay-mode")
+            print("Overlay mode action", act, flush=True)
+            if act is not None:
+                act.trigger()
+                QTest.qWait(200)
+                act.trigger()
+
         for name, make in (("set, invert selection(), toggle", lambda: live_invert(True)),
-                           ("set, invert selection()", lambda: live_invert(False))):
+                           ("set, invert selection()", lambda: live_invert(False)),
+                           ("set, invert selection(), slow toggle", lambda: live_invert_then(slow_toggle)),
+                           ("set, invert selection(), overlay mode", lambda: live_invert_then(mode_toggle)),
+                           ("set, invert selection(), refreshProjection",
+                            lambda: live_invert_then(doc.refreshProjection))):
             doc.setSelection(None)
             QTest.qWait(300)
             make()

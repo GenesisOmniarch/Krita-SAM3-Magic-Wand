@@ -116,37 +116,31 @@ def _invalidate_outline(sel) -> None:
 
 def set_document_selection(doc, sel, krita=None) -> int:
     """Document.setSelection that keeps the marching ants right.
-    Returns the number of undo steps it took (normally 1)."""
+    Returns the number of undo steps it took (1, or 2 when the image had no
+    selection yet)."""
     if is_empty_selection(sel):
         doc.setSelection(None)
         return 1
+    steps = 0
     current = doc.selection()
-    if not is_empty_selection(current):
-        # a copy of the image's selection is bound to the image: rebuild ours
-        # in it so the invert filter invalidates its outline, then set it once
-        tmp = current.duplicate()
-        tmp.clear()
-        tmp.add(sel)
-        _invalidate_outline(tmp)
-        doc.setSelection(tmp)
-        return 1
-    # nothing bound to the image yet: setSelection binds ``sel`` itself (the
-    # document keeps that very selection), then fix its outline in place and
-    # have the canvas look at it again
-    doc.setSelection(sel)
-    _invalidate_outline(sel)
-    action = None
-    try:
-        action = (krita or krita_instance()).action("toggle_display_selection")
-    except Exception:
-        action = None
-    if action is not None:
-        # KisSelectionDecoration::setVisible re-reads the (now invalid) outline
-        action.trigger()
-        action.trigger()
-        return 1
-    doc.setSelection(sel.duplicate())
-    return 2
+    if is_empty_selection(current):
+        # Nothing bound to the image yet, and a selection that is not bound
+        # cannot be made to recompute its outline (Krita 6 also keeps a copy
+        # of what is set, so fixing ``sel`` afterwards shows nothing).  Set it
+        # once to get a selection bound to the image, then replace that below.
+        doc.setSelection(sel)
+        steps = 1
+        current = doc.selection()
+        if is_empty_selection(current):
+            return steps
+    # a copy of the image's selection is bound to the image: rebuild ours in
+    # it so the invert filter invalidates its outline, then set it
+    tmp = current.duplicate()
+    tmp.clear()
+    tmp.add(sel)
+    _invalidate_outline(tmp)
+    doc.setSelection(tmp)
+    return steps + 1
 
 
 def empty_selection():

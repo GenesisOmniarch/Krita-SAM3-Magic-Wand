@@ -148,9 +148,15 @@ class Document:
     def selection(self):
         return self._sel
 
+    copies_selection = False  # Krita 6: what the document keeps is not ``sel`` itself
+
     def setSelection(self, sel):
-        # like libkis: the document keeps the very same KisSelection, bound to the image
+        # Krita 5: the document keeps the very same KisSelection, bound to the
+        # image.  Krita 6 behaves as if it kept a copy: fixing ``sel`` after
+        # setting it no longer reaches the canvas.
         self.set_calls += 1
+        if sel is not None and self.copies_selection:
+            sel = sel.duplicate()
         self._sel = sel
         if sel is not None:
             sel.image_bounded = True

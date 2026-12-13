@@ -695,7 +695,8 @@ def test_first_unmodified_click_selects_even_with_shared_action(rig, action):
     mask = rig.sel()
     assert mask is not None and mask[50, 50] and not mask[50, 150]
     assert rig.config.get("operation") == action
-    assert rig.doc.set_calls == 1
+    # once, plus once to bind a first selection to the image (for its ants)
+    assert rig.doc.set_calls == 2
     rig.tool.set_active(False)
     assert rig.sel()[50, 50]
 
@@ -874,10 +875,12 @@ def test_click_is_traced_in_plugin_and_engine_logs(rig, tmp_path):
             h.close()
 
 
+@pytest.mark.parametrize("krita6", [False, True], ids=["krita5", "krita6"])
 @pytest.mark.parametrize("mode", ["object", "similar", "color"])
-def test_clicked_selection_shows_marching_ants(rig, mode):
+def test_clicked_selection_shows_marching_ants(rig, mode, krita6):
     # Selection.setPixelData leaves Krita's cached outline "valid" but empty:
     # the selection exists, yet no marching ants are drawn.
+    rig.doc.copies_selection = krita6
     rig.config.set("mode", mode)
     start(rig)
     rig.click(50, 50)
