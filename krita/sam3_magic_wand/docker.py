@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from .config import log_path
+from .config import DEFAULTS, log_path
 from .i18n import _
 from .qt_compat import Qt, QtCore, QtGui, QtWidgets
 from .tool import MagicWandTool
 
-OPS = [("replace", "Replace"), ("add", "Add"), ("subtract", "Subtract"), ("intersect", "Intersect")]
+OPS = [("replace", "Replace"), ("add", "Add"), ("subtract", "Subtract"), ("intersect", "Intersect"), ("xor", "Symmetric difference")]
 
 
 def _spin(minimum, maximum, step, decimals=1, suffix=""):
@@ -36,7 +36,9 @@ class _Collapsible(QtWidgets.QWidget):
         self.button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
         self.body = QtWidgets.QWidget()
         self.form = QtWidgets.QFormLayout(self.body)
-        self.form.setContentsMargins(12, 0, 0, 4)
+        self.form.setContentsMargins(6, 0, 0, 4)
+        self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
         self.body.setVisible(expanded)
         lay.addWidget(self.button)
         lay.addWidget(self.body)
@@ -60,6 +62,16 @@ class WandPanel(QtWidgets.QWidget):
         outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(4)
 
+        self.setObjectName("sam3_options")
+        header = QtWidgets.QHBoxLayout()
+        title = QtWidgets.QLabel("<b>SAM3</b>")
+        self.reset = QtWidgets.QToolButton()
+        self.reset.setText(_("Reset"))
+        self.reset.setToolTip(_("Reset selection options without changing the engine"))
+        self.reset.clicked.connect(self._reset)
+        header.addWidget(title, 1)
+        header.addWidget(self.reset)
+        outer.addLayout(header)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -68,18 +80,42 @@ class WandPanel(QtWidgets.QWidget):
         # main options
         form = QtWidgets.QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
-        mode_row = QtWidgets.QHBoxLayout()
-        self.mode_object = QtWidgets.QRadioButton(_("Object"))
-        self.mode_object.setToolTip(_("Click selects the object under the cursor"))
-        self.mode_similar = QtWidgets.QRadioButton(_("All similar"))
-        self.mode_similar.setToolTip(_("Click selects every object similar to the one under the cursor"))
-        mode_row.addWidget(self.mode_object)
-        mode_row.addWidget(self.mode_similar)
-        mode_row.addStretch(1)
-        form.addRow(_("Mode"), mode_row)
-        self.mode_object.toggled.connect(lambda on: on and self._set("mode", "object"))
-        self.mode_similar.toggled.connect(lambda on: on and self._set("mode", "similar"))
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.operation = QtWidgets.QComboBox()
+        for key, label in OPS:
+            self.operation.addItem(_(label), key)
+        self.operation.setToolTip(_("Shift adds, Alt subtracts, Shift+Alt intersects"))
+        self.operation.currentIndexChanged.connect(lambda i: self._set("operation", self.operation.itemData(i)))
+        form.addRow(_("Action"), self.operation)
+        self.mode = QtWidgets.QComboBox()
+        for key, label in (("object", "Object"), ("similar", "All similar"),
+                           ("color", "Similar color"), ("boundary", "Until boundary color")):
+            self.mode.addItem(_(label), key)
+        self.mode.currentIndexChanged.connect(lambda i: self._set("mode", self.mode.itemData(i)))
+        form.addRow(_("Mode"), self.mode)
+        self.limit_selection = QtWidgets.QCheckBox(_("Limit to initial selection"))
+        self.limit_selection.setToolTip(_("Clip each result to the selection present at the start"))
+        self.limit_selection.toggled.connect(lambda on: self._set_post("limit_selection", on))
+        form.addRow(self.limit_selection)
 
+        self.color_options = QtWidgets.QWidget()
+        cf = QtWidgets.QFormLayout(self.color_options)
+        cf.setContentsMargins(0, 0, 0, 0)
+        self.tolerance = _spin(0, 255, 1, 0)
+        self.spread = _spin(0, 100, 1, 0, "%")
+        self.contiguous = QtWidgets.QCheckBox(_("Contiguous only"))
+        self.boundary = QtWidgets.QPushButton()
+        self.boundary.clicked.connect(self._choose_boundary)
+        self.tolerance.valueChanged.connect(lambda v: self._set_post("tolerance", int(v)))
+        self.spread.valueChanged.connect(lambda v: self._set_post("spread", int(v)))
+        self.contiguous.toggled.connect(lambda on: self._set_post("contiguous", on))
+        self.spread.setToolTip(_("Lower values make less similar pixels partly selected"))
+        cf.addRow(_("Threshold"), self.tolerance)
+        cf.addRow(_("Spread"), self.spread)
+        cf.addRow(self.contiguous)
+        cf.addRow(_("Boundary color"), self.boundary)
+        form.addRow(self.color_options)
         sens_row = QtWidgets.QHBoxLayout()
         self.sens_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
         self.sens_slider.setRange(-100, 100)
@@ -99,9 +135,18 @@ class WandPanel(QtWidgets.QWidget):
         self.sample.addItem(_("All visible layers"), "merged")
         self.sample.addItem(_("Active layer"), "layer")
         self.sample.currentIndexChanged.connect(lambda i: self._set("sample", self.sample.itemData(i)))
-        form.addRow(self.hover)
         form.addRow(_("Sample"), self.sample)
         outer.addLayout(form)
+
+        preview = _Collapsible(_("Preview"), True)
+        self.hover_delay = _spin(0, 2000, 10, 0, "ms")
+        self.hover_opacity = _spin(0, 100, 5, 0, "%")
+        preview.form.addRow(self.hover)
+        preview.form.addRow(_("Opacity"), self.hover_opacity)
+        preview.form.addRow(_("Delay"), self.hover_delay)
+        for key in ("hover_delay", "hover_opacity"):
+            getattr(self, key).valueChanged.connect(lambda v, k=key: self._set(k, int(v)))
+
 
         # select by description
         desc = _Collapsible(_("Select by description"), True)
@@ -112,21 +157,21 @@ class WandPanel(QtWidgets.QWidget):
         for key, label in OPS:
             self.text_op.addItem(_(label), key)
         self.text_go = QtWidgets.QPushButton(_("Select"))
-        row.addWidget(self.text, 1)
+        desc.form.addRow(self.text)
         row.addWidget(self.text_op)
         row.addWidget(self.text_go)
         desc.form.addRow(row)
         score_row = QtWidgets.QHBoxLayout()
         self.score = QtWidgets.QSlider(Qt.Orientation.Horizontal)
-        self.score.setRange(5, 95)
+        self.score.setRange(0, 100)
         self.score_value = QtWidgets.QLabel()
         score_row.addWidget(self.score, 1)
         score_row.addWidget(self.score_value)
-        desc.form.addRow(_("Min. score"), score_row)
+        form.addRow(_("Min. score"), score_row)
         self.text_go.clicked.connect(self._select_text)
         self.text.returnPressed.connect(self._select_text)
         self.score.valueChanged.connect(self._score_changed)
-        outer.addWidget(desc)
+
 
         # objects of the current session
         objs = _Collapsible(_("Objects"), True)
@@ -149,22 +194,30 @@ class WandPanel(QtWidgets.QWidget):
         self.b_cancel = QtWidgets.QToolButton()
         self.b_cancel.setText(_("Cancel"))
         self.b_cancel.setToolTip("Esc")
-        for b in (self.b_undo, self.b_redo, self.b_delete, self.b_finish, self.b_cancel):
+        for b in (self.b_undo, self.b_redo, self.b_delete):
             btns.addWidget(b)
         btns.addStretch(1)
         objs.form.addRow(btns)
+        actions = QtWidgets.QHBoxLayout()
+        actions.addWidget(self.b_finish)
+        actions.addWidget(self.b_cancel)
+        actions.addStretch(1)
+        objs.form.addRow(actions)
         self.b_undo.clicked.connect(self.tool.undo)
         self.b_redo.clicked.connect(self.tool.redo)
         self.b_delete.clicked.connect(self._delete_object)
         self.b_finish.clicked.connect(self.tool.finish)
         self.b_cancel.clicked.connect(self.tool.cancel)
-        outer.addWidget(objs)
+
 
         # refinement
-        ref = _Collapsible(_("Refinement"), False)
+        ref = _Collapsible(_("Refinement"), True)
         self.antialias = QtWidgets.QCheckBox(_("Antialiasing"))
         self.grow = _spin(-200, 200, 1, 1, _("px"))
         self.feather = _spin(0, 200, 1, 1, _("px"))
+        self.smooth = _spin(0, 64, 1, 1, _("px"))
+        self.hole_limit = _spin(0, 100_000_000, 16, 0, _("px") + "²")
+        self.hole_limit.setSpecialValueText(_("All holes"))
         self.fill_holes = QtWidgets.QCheckBox(_("Fill holes"))
         self.min_island = _spin(0, 1_000_000, 16, 0, _("px") + "²")
         self.edge_refine = _spin(0, 64, 1, 0, _("px"))
@@ -172,14 +225,20 @@ class WandPanel(QtWidgets.QWidget):
         ref.form.addRow(self.antialias)
         ref.form.addRow(_("Grow / shrink"), self.grow)
         ref.form.addRow(_("Feather"), self.feather)
+        ref.form.addRow(_("Smooth"), self.smooth)
         ref.form.addRow(self.fill_holes)
+        ref.form.addRow(_("Max. hole area"), self.hole_limit)
+        self.fill_holes.toggled.connect(self.hole_limit.setEnabled)
         ref.form.addRow(_("Remove islands smaller than"), self.min_island)
         ref.form.addRow(_("Edge refine"), self.edge_refine)
         self.antialias.toggled.connect(lambda v: self._set_post("antialias", v))
         self.fill_holes.toggled.connect(lambda v: self._set_post("fill_holes", v))
-        for key in ("grow", "feather", "min_island", "edge_refine"):
+        for key in ("grow", "feather", "min_island", "edge_refine", "smooth", "hole_limit"):
             getattr(self, key).valueChanged.connect(lambda v, k=key: self._set_post(k, float(v)))
         outer.addWidget(ref)
+        outer.addWidget(preview)
+        outer.addWidget(desc)
+        outer.addWidget(objs)
 
         # engine
         eng = _Collapsible(_("Engine"), False)
@@ -191,10 +250,12 @@ class WandPanel(QtWidgets.QWidget):
         self.max_side.setRange(512, 16384)
         self.max_side.setSingleStep(512)
         self.max_side.setSuffix(" " + _("px"))
-        self.mock = QtWidgets.QCheckBox(_("Test engine without a model (colour wand)"))
-        eng.form.addRow(_("Python of the SAM 3.1 environment"), self.python)
-        eng.form.addRow(_("Checkpoint (sam3.1_multiplex.pt)"), self.checkpoint)
-        eng.form.addRow(_("Max. image side sent to the model"), self.max_side)
+        self.mock = QtWidgets.QCheckBox(_("Test engine"))
+        self.mock.setToolTip(_("Test engine without a model (colour wand)"))
+        eng.form.addRow("Python", self.python)
+        eng.form.addRow(QtWidgets.QLabel(_("Checkpoint")))
+        eng.form.addRow(self.checkpoint)
+        eng.form.addRow(_("Max. image side"), self.max_side)
         eng.form.addRow(self.mock)
         erow = QtWidgets.QHBoxLayout()
         self.b_restart = QtWidgets.QPushButton(_("Restart engine"))
@@ -219,6 +280,7 @@ class WandPanel(QtWidgets.QWidget):
         outer.addWidget(hlp)
         outer.addStretch(1)
 
+        tool.optionsChanged.connect(self.load)
         tool.sessionChanged.connect(self._sync_session)
         tool.statusChanged.connect(self._sync_status)
         self.load()
@@ -229,7 +291,15 @@ class WandPanel(QtWidgets.QWidget):
         c = self.config
         self._updating = True
         try:
-            (self.mode_similar if c.get("mode") == "similar" else self.mode_object).setChecked(True)
+            for key in ("mode", "operation"):
+                combo = getattr(self, key)
+                combo.setCurrentIndex(max(0, combo.findData(c.get(key))))
+            for key in ("tolerance", "spread", "smooth", "hole_limit", "hover_delay", "hover_opacity"):
+                getattr(self, key).setValue(c.get(key))
+            self.limit_selection.setChecked(c.get("limit_selection"))
+            self.contiguous.setChecked(c.get("contiguous"))
+            self.hole_limit.setEnabled(c.get("fill_holes"))
+            self._mode_controls()
             self.hover.setChecked(c.get("hover"))
             self.sample.setCurrentIndex(max(0, self.sample.findData(c.get("sample"))))
             self.score.setValue(int(round(c.get("min_score") * 100)))
@@ -265,6 +335,10 @@ class WandPanel(QtWidgets.QWidget):
                     self.objects.addItem(it)
                     if o["id"] == s.doc.active_id:
                         it.setSelected(True)
+            active = s.doc.active if s else None
+            score = active.get("min_score", self.config.get("min_score")) if active else self.config.get("min_score")
+            self.score.setValue(round(score * 100))
+            self.score_value.setText(f"{score:.2f}")
             sens = self.tool.active_sensitivity()
             self.sens_slider.setValue(int(round(sens * 100)))
             self.sens_value.setText(f"{sens:+.2f}")
@@ -279,20 +353,62 @@ class WandPanel(QtWidgets.QWidget):
 
     # -- edits ----------------------------------------------------------------
 
+    def _mode_controls(self):
+        mode = self.mode.currentData()
+        self.color_options.setVisible(mode in ("color", "boundary"))
+        self.sens_slider.setEnabled(mode == "object")
+        self.hover_delay.setEnabled(self.config.get("hover"))
+        self.hover_opacity.setEnabled(self.config.get("hover"))
+        for widget in (self.boundary, self.spread):
+            visible = mode == ("boundary" if widget is self.boundary else "color")
+            self.color_options.layout().labelForField(widget).setVisible(visible)
+            widget.setVisible(visible)
+        self.contiguous.setVisible(mode == "color")
+        color = QtGui.QColor(self.config.get("boundary"))
+        self.boundary.setText(color.name().upper())
+        swatch = QtGui.QPixmap(16, 16)
+        swatch.fill(color)
+        self.boundary.setIcon(QtGui.QIcon(swatch))
+
+    def _choose_boundary(self):
+        color = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.config.get("boundary")), self, _("Boundary color"))
+        if color.isValid():
+            self._set_post("boundary", color.name())
+
+    def _reset(self):
+        # Keep paths, runtime settings, and the current selection intact.
+        keys = ("operation", "mode", "sample", "limit_selection", "contiguous", "boundary", "tolerance",
+                "spread", "hover", "hover_delay", "hover_opacity", "antialias", "grow", "feather",
+                "smooth", "edge_refine", "fill_holes", "hole_limit", "min_island")
+        changed_source = self.config.get("sample") != DEFAULTS["sample"]
+        for key in keys:
+            self.config.set(key, DEFAULTS[key])
+        if changed_source:
+            self.tool.source_changed()
+        self.tool.set_sensitivity(DEFAULTS["sensitivity"])
+        self.tool.set_min_score(DEFAULTS["min_score"])
+        self.text_op.setCurrentIndex(0)
+        self.tool.settings_changed()
+        self.tool.optionsChanged.emit()
+
     def _set(self, key, value) -> None:
         if self._updating:
             return
         self.config.set(key, value)
         if key in ("sample", "max_side"):
-            self.tool.settings_changed()
+            self.tool.source_changed()
+        elif key in ("operation", "mode", "hover", "hover_delay", "hover_opacity"):
+            self.tool._clear_hover()
         if key in ("python", "checkpoint", "engine") and self.tool.client.is_running():
             self.tool.restart_engine()
+        self.tool.optionsChanged.emit()
 
     def _set_post(self, key, value) -> None:
         if self._updating:
             return
         self.config.set(key, value)
         self.tool.settings_changed()
+        self.tool.optionsChanged.emit()
 
     def _sens_changed(self, v, final=False) -> None:
         self.sens_value.setText(f"{v / 100.0:+.2f}")
@@ -349,3 +465,60 @@ def make_docker_class():
             pass
 
     return Sam3MagicWandDocker
+
+
+class ToolOptions:
+    """Display SAM3 in the Tool Options dock while its toolbox button is active.
+
+    Krita keeps updating its own scroll area as tools change. Keep the original
+    widget alive and put it back, including its scroll position, on exit.
+    """
+
+    def __init__(self, main, tool):
+        self.main = main
+        self.tool = tool
+        self.scroll = None
+        self.original = None
+        self.dock = None
+        self.was_hidden = False
+
+    def show(self):
+        dock = self.main.findChild(QtWidgets.QDockWidget, "sharedtooldocker")
+        if dock is None or dock.widget() is None:
+            # Krita also supports a toolbar popup instead of a Tool Options dock.
+            from .extension import DOCKER_ID
+            dock = self.main.findChild(QtWidgets.QDockWidget, DOCKER_ID)
+        if dock is None:
+            return
+        if self.dock is None:
+            self.dock = dock
+            self.was_hidden = dock.isHidden()
+            if dock.objectName() == "sharedtooldocker":
+                if self.scroll is None:
+                    self.scroll = QtWidgets.QScrollArea(dock)
+                    self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+                    self.scroll.setWidgetResizable(True)
+                    self.panel = WandPanel(self.tool)
+                    self.scroll.setWidget(self.panel)
+                self.original = dock.widget()
+                self.original.hide()
+                dock.setWidget(self.scroll)
+                self.panel.load()
+                self.scroll.show()
+        dock.show()
+        dock.raise_()
+
+    def restore(self):
+        dock, self.dock = self.dock, None
+        if dock is None:
+            return
+        try:
+            if self.original is not None and dock.widget() is self.scroll:
+                self.scroll.hide()
+                dock.setWidget(self.original)
+                self.original.show()
+            if self.was_hidden:
+                dock.hide()
+        except RuntimeError:  # window closed
+            self.scroll = None
+        self.original = None

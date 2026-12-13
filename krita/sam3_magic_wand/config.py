@@ -17,7 +17,17 @@ DEFAULTS = {
     "extra_args": "",
     "max_side": 4096,  # larger images are down-scaled before they are sent to the model
     # interaction
-    "mode": "object",  # "object" | "similar"
+    "mode": "object",  # object, similar, color or boundary
+    "operation": "replace",
+    "limit_selection": False,
+    "tolerance": 20,
+    "spread": 100,
+    "contiguous": True,
+    "boundary": "#000000",
+    "hover_delay": 30,
+    "hover_opacity": 28,
+    "smooth": 0.0,
+    "hole_limit": 0.0,
     "sensitivity": 0.0,  # -1 .. +1, default for new objects
     "hover": True,
     "sample": "merged",  # "merged" | "layer"
@@ -103,7 +113,8 @@ class Config:
             "antialias": bool(self.get("antialias")),
             "grow": float(self.get("grow")),
             "feather": float(self.get("feather")),
-            "fill_holes": -1.0 if self.get("fill_holes") else 0.0,
+            "smooth": float(self.get("smooth")),
+            "fill_holes": (self.get("hole_limit") or -1.0) if self.get("fill_holes") else 0.0,
             "min_island": float(self.get("min_island")),
             "edge_refine": float(self.get("edge_refine")),
         }

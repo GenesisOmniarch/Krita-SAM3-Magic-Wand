@@ -43,6 +43,9 @@ class Selection:
     def intersect(self, o):
         self.a = np.minimum(self.a, o.a)
 
+    def symmetricdifference(self, o):
+        self.a = np.abs(self.a.astype(np.int16) - o.a).astype(np.uint8)
+
     def _bbox(self):
         ys, xs = np.nonzero(self.a)
         if ys.size == 0:

@@ -23,6 +23,7 @@ OP_COLOURS = {
     "replace": QColor(30, 150, 255),
     "add": QColor(40, 200, 90),
     "subtract": QColor(235, 60, 60),
+    "xor": QColor(190, 105, 255),
     "intersect": QColor(240, 200, 30),
     "refine+": QColor(40, 200, 90),
     "refine-": QColor(235, 60, 60),

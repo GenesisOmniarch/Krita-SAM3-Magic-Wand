@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 
-OPS = ("add", "subtract", "intersect")
+OPS = ("add", "subtract", "intersect", "xor")
 
 # logit offset per unit of the "sensitivity" slider (-1 .. +1)
 SENSITIVITY_SCALE = 6.0
@@ -84,7 +84,7 @@ class SelectionDocument:
         self.active_id = o["id"]
         return o
 
-    def new_points_object(self, op: str = "add", point=None, label: int = 1, box=None, sensitivity: float = 0.0) -> dict:
+    def new_points_object(self, op: str = "add", point=None, label: int = 1, box=None, sensitivity: float = 0.0, method="points") -> dict:
         self.checkpoint()
         pts = [[float(point[0]), float(point[1]), int(label)]] if point is not None else []
         return self._new(
@@ -93,6 +93,7 @@ class SelectionDocument:
             points=pts,
             box=[float(v) for v in box] if box is not None else None,
             sensitivity=float(sensitivity),
+            method=method,
         )
 
     def new_concept_object(
@@ -245,7 +246,7 @@ class SelectionDocument:
                 out.append(
                     {
                         "id": o["id"],
-                        "type": "points",
+                        "type": o.get("method", "points"),
                         "op": o["op"],
                         "points": o["points"],
                         "box": o.get("box"),
@@ -272,7 +273,7 @@ class SelectionDocument:
         return out
 
     def describe(self, o: dict) -> str:
-        sign = {"add": "+", "subtract": "−", "intersect": "∩"}[o["op"]]
+        sign = {"add": "+", "subtract": "−", "intersect": "∩", "xor": "△"}[o["op"]]
         if o["type"] == "points":
             pos = sum(1 for p in o["points"] if p[2] == 1)
             neg = len(o["points"]) - pos

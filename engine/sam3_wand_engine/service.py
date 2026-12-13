@@ -32,6 +32,7 @@ from .engines.base import ConceptPrompt, Engine, PointPrompt
 from .imaging import (
     PostParams,
     bbox_of,
+    color_selection,
     edge_of,
     fit_size,
     post_margin,
@@ -45,7 +46,7 @@ from .protocol import API_VERSION, encode_plane
 
 log = logging.getLogger(__name__)
 
-OPS = ("add", "subtract", "intersect", "replace")
+OPS = ("add", "subtract", "intersect", "replace", "xor")
 
 
 class RequestError(ValueError):
@@ -478,6 +479,8 @@ class Service:
                 sel &= ~m
             elif op == "intersect":
                 sel &= m
+            elif op == "xor":
+                sel ^= m
             elif op == "replace":
                 sel = m.copy()
             area = int(m.sum())
@@ -571,7 +574,16 @@ class Service:
         kind = o.get("type", "points")
         info: dict = {"id": oid, "type": kind}
         crop = None  # (bool mask, x0, y0)
-        if kind == "points":
+        color_alpha = None
+        if kind in ("color", "boundary"):
+            plane = color_selection(e.rgb, o, e.width, e.height)
+            color_alpha = resize_nearest(plane, oh, ow)
+            bounds = bbox_of(color_alpha > 0)
+            if bounds:
+                x0, y0 = max(0, bounds[0] - margin), max(0, bounds[1] - margin)
+                color_alpha = color_alpha[y0:bounds[3] + margin, x0:bounds[2] + margin]
+                crop = (color_alpha > 0, x0, y0)
+        elif kind == "points":
             logits = self._points_logits(e, doc, oid, o)
             if logits is not None:
                 crop = self._threshold_crop(logits, float(o.get("threshold", 0.0)), oh, ow, margin)
@@ -611,6 +623,8 @@ class Service:
             if post.edge_refine > 0:
                 guide = e.preview_rgb(oh, ow)[y0 : y0 + m.shape[0], x0 : x0 + m.shape[1]]
             a = postprocess(m, post, scale=scale, guide_rgb=guide)
+            if color_alpha is not None and o.get("spread", 100) < 100:
+                a[m] = (a[m].astype(np.uint16) * color_alpha[m] + 127) // 255
             bb = bbox_of(a > 0)
             if bb:
                 alpha = np.ascontiguousarray(a[bb[1] : bb[3], bb[0] : bb[2]])

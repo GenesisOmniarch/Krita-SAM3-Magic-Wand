@@ -147,7 +147,7 @@ def test_errors(svc):
     with pytest.raises(NotFound):
         svc.compose({"image_id": "0" * 40, "objects": []})
     with pytest.raises(RequestError):
-        svc.compose({"image_id": svc.iid, "objects": [{"id": 1, "op": "xor", "points": [[1, 1, 1]]}]})
+        svc.compose({"image_id": svc.iid, "objects": [{"id": 1, "op": "invalid", "points": [[1, 1, 1]]}]})
     with pytest.raises(RequestError):
         svc.compose({"image_id": svc.iid, "objects": [{"points": [[1, 1, 1]]}]})
     with pytest.raises(RequestError):
@@ -276,3 +276,34 @@ def test_resize_bilinear_crop_matches_full():
     src = rng.normal(size=(17, 23)).astype(np.float32)
     full = resize_bilinear(src, 61, 89)
     np.testing.assert_allclose(resize_bilinear_crop(src, 61, 89, 7, 40, 13, 77), full[7:40, 13:77], rtol=1e-6)
+
+
+def test_color_object_threshold_contiguity_and_box(svc):
+    obj = {"id": 1, "type": "color", "points": [[50, 50, 1]], "tolerance": 0}
+    _, m = object_mask(svc, obj)
+    assert m[50, 50] and not m[100, 100]
+    obj["contiguous"] = False
+    _, m = object_mask(svc, obj)
+    assert m[100, 100] and not m[50, 150]
+    obj["tolerance"] = 100
+    obj["spread"] = 0
+    _, m = object_mask(svc, obj)
+    assert m[50, 50] == 255 and 0 < m[0, 0] < 128 and not m[50, 150]
+    _, m = object_mask(svc, {"id": 2, "type": "color", "box": [25, 25, 40, 40]})
+    assert m[30, 30] and not m[50, 50]
+    assert not any(call[0] == "points" for call in svc.engine.calls)
+
+
+def test_boundary_object_with_inclusions_and_exclusions(svc):
+    obj = {"id": 1, "type": "boundary", "points": [[50, 50, 1], [130, 40, 1], [55, 55, 0]],
+           "boundary": "#808080", "tolerance": 0}
+    _, m = object_mask(svc, obj)
+    assert m[50, 150] and not m[50, 50] and not m[0, 0]
+    obj["points"] = [[0, 0, 1]]
+    assert object_mask(svc, obj)[0]["empty"]
+
+
+def test_symmetric_difference(svc):
+    obj = {"id": 1, "points": [[50, 50, 1]]}
+    _, mask = compose(svc, [obj, dict(obj, id=2, op="xor")])
+    assert not mask.any()

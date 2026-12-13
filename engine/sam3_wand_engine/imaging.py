@@ -284,3 +284,53 @@ def bbox_of(mask: np.ndarray) -> list[int] | None:
         return None
     xs = np.flatnonzero(mask.any(axis=0))
     return [int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1]
+
+
+def color_selection(rgb, obj, full_width, full_height):
+    """Seeded colour selection on the captured RGB pixels, before refinement."""
+    h, w = rgb.shape[:2]
+    tol = min(255, max(0, int(obj.get("tolerance", 20))))
+    spread = min(100, max(0, int(obj.get("spread", 100)))) / 100
+    boundary = obj["type"] == "boundary"
+    if boundary:
+        color = bytes.fromhex(obj.get("boundary", "#000000").lstrip("#"))
+        if len(color) != 3:
+            raise ValueError("Expected #RRGGBB boundary colour")
+        target = np.frombuffer(color, np.uint8)
+
+    points = list(obj.get("points") or [])
+    box = obj.get("box")
+    x0, y0, x1, y1 = 0, 0, w, h
+    if box:
+        x0 = max(0, int(box[0] * w / full_width))
+        y0 = max(0, int(box[1] * h / full_height))
+        x1 = min(w, int(np.ceil(box[2] * w / full_width)))
+        y1 = min(h, int(np.ceil(box[3] * h / full_height)))
+        points.insert(0, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, 1))
+    out = np.zeros((h, w), np.uint8)
+    if x0 >= x1 or y0 >= y1:
+        return out
+    patch = rgb[y0:y1, x0:x1, :3]
+    result = out[y0:y1, x0:x1]
+    for x, y, label in points:
+        ix, iy = int(x * w / full_width) - x0, int(y * h / full_height) - y0
+        if not (0 <= ix < patch.shape[1] and 0 <= iy < patch.shape[0]):
+            continue
+        ref = target if boundary else patch[iy, ix]
+        diff = np.abs(np.subtract(patch, ref, dtype=np.int16)).max(axis=2)
+        valid = diff > tol if boundary else diff <= tol
+        if not valid[iy, ix]:
+            continue
+        if boundary or obj.get("contiguous", True):
+            seed = np.zeros_like(valid)
+            seed[iy, ix] = True
+            valid = ndi.binary_propagation(seed, mask=valid)
+        if label == 0:
+            result[valid] = 0
+        elif boundary or spread == 1 or tol == 0:
+            result[valid] = 255
+        else:
+            # Full opacity through spread*tolerance, falling off to the threshold.
+            strength = (tol + 1 - diff[valid]) / (tol + 1 - spread * tol)
+            result[valid] = np.maximum(result[valid], np.minimum(255, np.rint(255 * strength)))
+    return out

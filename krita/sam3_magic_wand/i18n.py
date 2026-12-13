@@ -13,7 +13,25 @@ import os
 _JA = {
     # actions / docker
     "SAM3 Magic Wand": "SAM3 マジックワンド",
-    "Mode": "モード",
+    "Mode": "選択方法",
+    "Action": "合成方法",
+    "Symmetric difference": "対称差",
+    "Limit to initial selection": "開始範囲内に限定",
+    "Similar color": "近似色",
+    "Until boundary color": "境界色まで",
+    "Boundary color": "境界色",
+    "Threshold": "色のしきい値",
+    "Spread": "広がり",
+    "Lower values make less similar pixels partly selected": "小さくすると色の差が大きい部分ほど選択を弱めます",
+    "Contiguous only": "つながった領域のみ",
+    "Smooth": "輪郭の平滑化",
+    "Max. hole area": "穴の最大面積",
+    "All holes": "すべての穴",
+    "Preview": "プレビュー",
+    "Opacity": "不透明度",
+    "Delay": "表示までの時間",
+    "Reset": "初期化",
+    "Reset selection options without changing the engine": "エンジン設定を残し、選択ツールの設定を初期値に戻します",
     "Object": "オブジェクト",
     "All similar": "類似をすべて",
     "Click selects the object under the cursor": "クリックした物体を選択",
@@ -23,8 +41,8 @@ _JA = {
         "大きいほど選択が広がる (現在のオブジェクトに即時反映)",
     "Hover preview": "ホバーでプレビュー",
     "Show the object under the cursor before clicking": "クリック前にカーソル下の物体を表示",
-    "Sample": "サンプル",
-    "All visible layers": "表示中の全レイヤー",
+    "Sample": "参照",
+    "All visible layers": "表示レイヤー",
     "Active layer": "アクティブレイヤー",
     "Select by description": "説明で選択",
     "e.g. person, sky, red car (English)": "例: person, sky, red car (英語)",
@@ -45,14 +63,19 @@ _JA = {
     "Grow / shrink": "拡張 / 縮小",
     "Feather": "ぼかし",
     "Fill holes": "穴を埋める",
-    "Remove islands smaller than": "小さな島を除去",
+    "Remove islands smaller than": "孤立領域を除去",
     "Edge refine": "エッジ補正",
     "Follow fine edges (hair, fur) of the image": "画像の細かい輪郭 (髪・毛) に合わせる",
     "Engine": "エンジン",
-    "Python of the SAM 3.1 environment": "SAM 3.1 環境の Python",
+    "Test engine": "テスト用エンジン",
+    "Checkpoint": "チェックポイント",
+    "Max. image side": "画像の最大辺",
+    "Shift adds, Alt subtracts, Shift+Alt intersects": "Shift で追加、Alt で減算、Shift+Alt で交差",
+    "Clip each result to the selection present at the start": "操作開始時に選択範囲がある場合、その内側だけを対象にします",
+    "Python of the SAM 3.1 environment": "Python",
     "(auto)": "(自動)",
-    "Checkpoint (sam3.1_multiplex.pt)": "チェックポイント (sam3.1_multiplex.pt)",
-    "Max. image side sent to the model": "モデルに送る画像の最大辺",
+    "Checkpoint (sam3.1_multiplex.pt)": "チェックポイント",
+    "Max. image side sent to the model": "画像の最大辺",
     "Test engine without a model (colour wand)": "モデル無しのテストエンジン (色ベース)",
     "Restart engine": "エンジン再起動",
     "Show log": "ログを表示",
@@ -73,7 +96,7 @@ _JA = {
     "objects": "個",
     "px": "px",
     "Help text": (
-        "クリック: 物体を選択 (置換)\n"
+        "クリック: 選択方法と合成方法に従って選択\n"
         "Shift+クリック: 追加 / Alt+クリック: 減算 / Shift+Alt+クリック: 交差\n"
         "右クリック: 直前の物体から除外 / Ctrl+クリック: 直前の物体に含める\n"
         "ドラッグ: 矩形で選択 (修飾キーは同じ) / Ctrl+ドラッグ: 直前の物体の矩形\n"
@@ -86,7 +109,7 @@ _JA = {
 
 _EN_OVERRIDES = {
     "Help text": (
-        "Click: select the object (replace)\n"
+        "Click: use the current mode and action\n"
         "Shift+click: add / Alt+click: subtract / Shift+Alt+click: intersect\n"
         "Right-click: exclude from the last object / Ctrl+click: include in it\n"
         "Drag: select with a box (same modifiers) / Ctrl+drag: box for the last object\n"

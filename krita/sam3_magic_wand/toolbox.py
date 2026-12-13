@@ -13,9 +13,12 @@ class _SelectionButton(QtWidgets.QToolButton):
     in the same scrolling widget, outside the section's native clipping mask.
     """
 
-    def __init__(self, grid, section, native, tool):
+    def __init__(self, main, grid, section, native, tool):
+        from .docker import ToolOptions
+
         super().__init__(grid)
         self._tool = tool
+        self._options = ToolOptions(main, tool)
         self._section = section
         self._native = native
         self._previous = None
@@ -114,6 +117,7 @@ class _SelectionButton(QtWidgets.QToolButton):
 
     def _select(self):
         self._tool.set_active(True)
+        self._options.show()
         self.setChecked(True)
 
     def _sync(self, on):
@@ -131,6 +135,10 @@ class _SelectionButton(QtWidgets.QToolButton):
                     self._previous.setChecked(True)
                 self._previous = None
         self.setChecked(on)
+        if on and self._options.main.isActiveWindow():
+            self._options.show()
+        elif not on:
+            self._options.restore()
 
 
 def schedule_install(main, tool):
@@ -154,7 +162,7 @@ def schedule_install(main, tool):
         if grid.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID) is None:
             # Krita owns the C++ grid. Without a Python reference the SIP
             # wrapper can die, leaving an inert plain QToolButton behind.
-            button = _SelectionButton(grid, section, native, tool)
+            button = _SelectionButton(main, grid, section, native, tool)
             tool.toolbox_buttons.add(button)
             button.destroyed.connect(lambda: tool.toolbox_buttons.discard(button))
         timer.stop()

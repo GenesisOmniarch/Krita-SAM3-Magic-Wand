@@ -516,3 +516,92 @@ def test_toolbox_sam3_is_independent(rig, monkeypatch):
     rig.tool.set_active(False)
     assert native.isChecked() and not sam.isChecked()
     assert not rig.krita.triggered
+
+
+def test_options_modes_limits_and_refinement(rig):
+    from sam3_magic_wand.docker import WandPanel
+
+    panel = WandPanel(rig.tool)
+    start(rig)
+    panel.mode.setCurrentIndex(panel.mode.findData("color"))
+    panel.contiguous.setChecked(False)
+    rig.click(50, 50)
+    assert rig.sel()[100, 100] and rig.sel()[50, 50]
+    panel.contiguous.setChecked(True)
+    rig.settle()
+    assert rig.sel()[50, 50] and not rig.sel()[100, 100]
+    panel.operation.setCurrentIndex(panel.operation.findData("add"))
+    rig.drag(125, 30, 155, 60)
+    assert rig.sel()[50, 50] and rig.sel()[45, 135]
+    panel.operation.setCurrentIndex(panel.operation.findData("xor"))
+    rig.click(50, 50)
+    assert not rig.sel()[50, 50] and rig.sel()[45, 135]
+    rig.click(50, 50, mods=Qt.ShiftModifier)
+    assert rig.sel()[50, 50] and rig.sel()[45, 135]
+    rig.tool.finish()
+    panel.operation.setCurrentIndex(0)
+    panel.limit_selection.setChecked(True)
+    rig.click(150, 50)
+    assert rig.sel()[45, 135] and not rig.sel()[45, 170]
+    panel.limit_selection.setChecked(False)
+    rig.settle()
+    assert rig.sel()[45, 170]
+    panel.smooth.setValue(3)
+    panel.fill_holes.setChecked(True)
+    panel.hole_limit.setValue(25)
+    panel.grow.setValue(5)
+    rig.settle()
+    assert rig.config.post_params()["fill_holes"] == 25
+    assert rig.config.post_params()["smooth"] == 3
+    assert rig.sel()[45, 183]
+    panel.reset.click()
+    rig.settle()
+    assert not rig.sel()[45, 183]
+    assert rig.config.get("engine") == "mock" and rig.config.get("mode") == "object"
+
+
+def test_native_tool_options_restore(rig):
+    from sam3_magic_wand.docker import ToolOptions
+
+    main = rig.window.main
+    dock = QtWidgets.QDockWidget()
+    dock.setObjectName("sharedtooldocker")
+    orig = QtWidgets.QScrollArea()
+    dock.setWidget(orig)
+    main.addDockWidget(Qt.RightDockWidgetArea, dock)
+    dock.hide()
+    host = ToolOptions(main, rig.tool)
+    for _ in range(2):
+        host.show()
+        assert not dock.isHidden() and dock.widget() is host.scroll and orig.isHidden()
+        assert host.panel.grow.isVisibleTo(host.panel)
+        host.restore()
+        assert dock.widget() is orig and not orig.isHidden() and dock.isHidden()
+    dock.setObjectName("other")
+    alternate = QtWidgets.QDockWidget()
+    alternate.setObjectName("sam3_magic_wand_docker")
+    main.addDockWidget(Qt.RightDockWidgetArea, alternate)
+    alternate.hide()
+    host.show()
+    assert not alternate.isHidden()
+    host.restore()
+    assert alternate.isHidden()
+
+
+def test_hover_and_layer_options(rig):
+    from sam3_magic_wand.docker import WandPanel
+
+    panel = WandPanel(rig.tool)
+    start(rig)
+    panel.hover_delay.setValue(5)
+    panel.hover_opacity.setValue(0)
+    rig.mouse(QtCore.QEvent.MouseMove, 50, 50, Qt.NoButton, Qt.NoButton)
+    wait(lambda: rig.tool._hover is not None)
+    assert rig.tool._hover_timer.interval() == 5
+    assert rig.tool.hover_view()["fill"].pixelColor(10, 10).alpha() == 0
+    panel.hover.setChecked(False)
+    assert rig.tool.hover_view() is None
+    old = rig.tool.image
+    panel.sample.setCurrentIndex(panel.sample.findData("layer"))
+    wait(lambda: rig.tool.image and rig.tool.image is not old)
+    assert rig.tool.image.params["order"] == "bgra"

@@ -41,7 +41,6 @@ from .qt_compat import (
 log = logging.getLogger(__name__)
 
 DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
-HOVER_DELAY_MS = 30
 HOVER_MAX_SIDE = 1024
 
 ET = QEvent.Type
@@ -110,6 +109,7 @@ class Session:
         self.doc = SelectionDocument()
         self.masks: dict = {}  # object id -> (key, Selection | None, result)
         self.requested: dict = {}  # object id -> key in flight
+        self.applied_limit = False
         self.applied = None  # composition last written to Krita
         self.applied_bounds = None
         self.last_edit = None
@@ -117,6 +117,7 @@ class Session:
 
 
 class MagicWandTool(QObject):
+    optionsChanged = pyqtSignal()
     activeChanged = pyqtSignal(bool)
     sessionChanged = pyqtSignal()
     statusChanged = pyqtSignal(str, str)  # state, text
@@ -577,6 +578,19 @@ class MagicWandTool(QObject):
     # actions (also used by the docker)
     # ------------------------------------------------------------------
 
+    def _operation(self, shift, alt):
+        return op_for(shift, alt) if shift or alt else self.config.get("operation")
+
+    def _point_method(self):
+        mode = self.config.get("mode")
+        return mode if mode in ("color", "boundary") else "points"
+
+    def _with_color_options(self, obj):
+        if obj["type"] in ("color", "boundary"):
+            for name in ("tolerance", "spread", "contiguous", "boundary"):
+                obj[name] = self.config.get(name)
+        return obj
+
     def click(self, x, y, right=False, shift=False, alt=False, ctrl=False) -> None:
         """A click at image pixel (x, y)."""
         self._check_session()
@@ -595,7 +609,7 @@ class MagicWandTool(QObject):
                 return
             op = "add" if label else "subtract"  # nothing to refine yet
         else:
-            op = op_for(shift, alt)
+            op = self._operation(shift, alt)
         self._new_object(op, point=(x, y), similar=similar)
 
     def box_select(self, box, shift=False, alt=False, ctrl=False) -> None:
@@ -609,7 +623,7 @@ class MagicWandTool(QObject):
                 s.doc.add_exemplar(box, 1)
             self._after_edit()
             return
-        self._new_object(op_for(shift, alt), box=box, similar=similar)
+        self._new_object(self._operation(shift, alt), box=box, similar=similar)
 
     def select_by_text(self, text: str, op: str = "replace") -> None:
         text = (text or "").strip()
@@ -691,10 +705,17 @@ class MagicWandTool(QObject):
             s.last_edit = ("score", o["id"])
             self._after_edit(keep_last_edit=True)
 
+    def source_changed(self):
+        # A different layer or resolution invalidates the cached embedding.
+        self._clear_hover()
+        self._end_session()
+        self.image = None
+        if self.active:
+            QTimer.singleShot(0, self._prefetch)
+
     def settings_changed(self) -> None:
         """Refinement settings changed: recompute the session's objects."""
-        self._hover = None
-        self._hover_gen += 1
+        self._clear_hover()
         if self.session is not None:
             self._request_masks()
         self._update_overlay()
@@ -740,7 +761,7 @@ class MagicWandTool(QObject):
         elif similar:
             d.new_concept_object(sop, box=box, seed=point if box is None else None, min_score=self.config.get("min_score"))
         else:
-            d.new_points_object(sop, point, 1, box, sensitivity=self.config.get("sensitivity"))
+            d.new_points_object(sop, point, 1, box, sensitivity=self.config.get("sensitivity"), method=self._point_method())
         self.session.last_edit = None
         self._after_edit()
 
@@ -783,7 +804,7 @@ class MagicWandTool(QObject):
         s = self.session
         if s is None:
             return
-        objs = s.doc.to_objects()
+        objs = [self._with_color_options(o) for o in s.doc.to_objects()]
         live = [o["id"] for o in objs]
         post = self.config.post_params()
         self._ensure_image_sent(s.image)
@@ -844,15 +865,16 @@ class MagicWandTool(QObject):
         if s is None:
             return
         post = self.config.post_params()
-        objs = s.doc.to_objects()
+        objs = [self._with_color_options(o) for o in s.doc.to_objects()]
         comp = []
         for o in objs:
             m = s.masks.get(o["id"])
             if m is None or m[0] != object_key(o, post):
                 return  # wait for the rest
             comp.append((o["id"], o["op"], m[0]))
+        limit = self.config.get("limit_selection") and not kg.is_empty_selection(s.original)
         comp = tuple(comp)
-        if comp == s.applied:
+        if comp == s.applied and limit == s.applied_limit:
             return
         if s.applied is None and not comp:
             return  # nothing done yet
@@ -860,7 +882,12 @@ class MagicWandTool(QObject):
         for o in objs:
             sel = s.masks[o["id"]][1]
             op = o["op"]
-            if op == "add" and sel is not None:
+            if limit and sel is not None:
+                sel = sel.duplicate()
+                sel.intersect(s.original)
+            if op == "xor" and sel is not None:
+                final.symmetricdifference(sel)
+            elif op == "add" and sel is not None:
                 final.add(sel)
             elif op == "subtract" and sel is not None:
                 final.subtract(sel)
@@ -874,6 +901,7 @@ class MagicWandTool(QObject):
                 s.kdoc.setSelection(None)
             else:
                 s.kdoc.setSelection(final)
+            s.applied_limit = limit
             s.applied = comp
             s.applied_bounds = kg.selection_bounds(s.kdoc.selection())
         except Exception as exc:
@@ -937,7 +965,7 @@ class MagicWandTool(QObject):
         shift, alt, ctrl = mods
         if ctrl:
             return "refine+"
-        return op_for(shift, alt)
+        return self._operation(shift, alt)
 
     def _hover_at(self, wpos, mods) -> None:
         if not self.config.get("hover") or self.client.state != READY:
@@ -953,7 +981,7 @@ class MagicWandTool(QObject):
         if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < 3.0:
             return
         self._hover_want = (ipt, QPointF(wpos))
-        self._hover_timer.start(HOVER_DELAY_MS)
+        self._hover_timer.start(self.config.get("hover_delay"))
 
     def _refresh_hover_request(self) -> None:
         self._hover_gen += 1
@@ -961,11 +989,11 @@ class MagicWandTool(QObject):
             self._hover_sent_wpos = None
             if self._mouse_wpos is not None:
                 self._hover_want = (self.widget_to_image(self._mouse_wpos), QPointF(self._mouse_wpos))
-                self._hover_timer.start(HOVER_DELAY_MS)
+                self._hover_timer.start(self.config.get("hover_delay"))
 
     def _send_hover(self) -> None:
         want, self._hover_want = self._hover_want, None
-        if want is None or not self.active or self._press is not None or self.client.state != READY:
+        if not self.config.get("hover") or want is None or not self.active or self._press is not None or self.client.state != READY:
             return
         ipt, wpos = want
         if ipt is None:
@@ -977,11 +1005,15 @@ class MagicWandTool(QObject):
         self._hover_sent_wpos = wpos
         sens = float(self.config.get("sensitivity"))
         gen = self._hover_gen
+        obj = {"id": 1, "type": self._point_method(), "points": [[ipt.x(), ipt.y(), 1]],
+               "threshold": -sens * SENSITIVITY_SCALE}
+        if self.config.get("mode") == "similar":
+            obj = {"id": 1, "type": "concept", "seed_points": obj["points"], "min_score": self.config.get("min_score")}
         params = {
             "image_id": img.image_id,
             "doc": "hover",
-            "object": {"id": 1, "type": "points", "points": [[ipt.x(), ipt.y(), 1]], "threshold": -sens * SENSITIVITY_SCALE},
-            "post": {"antialias": False},
+            "object": self._with_color_options(obj),
+            "post": dict(self.config.post_params(), antialias=False),
             "output": {"mode": "preview", "max_side": HOVER_MAX_SIDE, "edge": True},
             "ephemeral": True,
         }
@@ -1041,7 +1073,7 @@ class MagicWandTool(QObject):
             return None
         if h["rendered_op"] != h["op"]:
             col = OP_COLOURS.get(h["op"], QColor(30, 150, 255))
-            h["fill"] = tinted(h["alpha"], col, 0.28)
+            h["fill"] = tinted(h["alpha"], col, self.config.get("hover_opacity") / 100.0)
             h["edge"] = tinted(h["edge_alpha"], col.lighter(130), 0.95) if h["edge_alpha"] is not None else None
             h["rendered_op"] = h["op"]
         return h
@@ -1055,7 +1087,7 @@ class MagicWandTool(QObject):
         if a is None or b is None:
             return None
         shift, alt, ctrl = p["mods"]
-        return {"box": [a.x(), a.y(), b.x(), b.y()], "op": "refine+" if ctrl else op_for(shift, alt)}
+        return {"box": [a.x(), a.y(), b.x(), b.y()], "op": "refine+" if ctrl else self._operation(shift, alt)}
 
     # ------------------------------------------------------------------
     # status

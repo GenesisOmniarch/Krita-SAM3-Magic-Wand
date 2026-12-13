@@ -33,10 +33,23 @@ def check_toolbox():
                 assert not rect.intersects(button.geometry()), (b.objectName(), rect)
         tool = get_tool()
         tool.client.ensure_started = lambda: None
+        options = win.findChild(QtWidgets.QDockWidget, "sharedtooldocker")
+        assert options is not None
+        original = options.widget()
         QTest.mouseClick(button, QtCore.Qt.LeftButton)
+        QTest.qWait(100)
+        panel = options.widget().findChild(QtWidgets.QWidget, "sam3_options")
+        assert panel is not None and panel.isVisible()
+        assert panel.grow.isVisible() and panel.feather.isVisible()
+        assert panel.operation.count() == 5 and panel.mode.count() == 4
+        panel.mode.setCurrentIndex(panel.mode.findData("boundary"))
+        assert panel.boundary.isVisible()
+        panel.reset.click()
+        print("SAM3 Tool Options visible", panel.size(), flush=True)
         assert tool.active and button.isChecked() and not native.isChecked()
         QTest.mouseClick(native, QtCore.Qt.LeftButton)
         QTest.qWait(100)
+        assert options.widget() is original and not original.isHidden()
         assert not tool.active and not button.isChecked() and native.isChecked()
         print("Krita toolbox smoke test passed", flush=True)
     except BaseException:
