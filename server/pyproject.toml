@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sam3-wand-server"
+version = "1.0.0"
+description = "SAM 3.1 (sam3.1_multiplex.pt) inference server for the GIMP SAM3 Magic Wand plug-in"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+# The SAM 3 package itself (pulls timm, huggingface_hub, ...). torch must be
+# installed first with the CUDA build matching your driver.
+sam3 = ["sam3 @ git+https://github.com/facebookresearch/sam3.git"]
+test = ["pytest"]
+
+[project.scripts]
+sam3-wand-server = "sam3_wand_server.__main__:main"
+
+[tool.setuptools]
+packages = ["sam3_wand_server", "sam3_wand_server.engines"]
