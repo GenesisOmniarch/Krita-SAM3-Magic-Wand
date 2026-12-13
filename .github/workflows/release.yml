@@ -1,16 +1,7 @@
-# Builds the release zips (scripts/build_release.py) and publishes them as a
-# GitHub release.  Start it either by pushing a tag (git tag v2.0.0 && git push
-# origin v2.0.0) or from the Actions tab: "Release" > "Run workflow".
-name: Release
-
+name: Release v2.2.4
 on:
   push:
-    tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag, e.g. v2.0.0 (created on the selected branch if it does not exist)"
-        required: true
+    branches: ["release/v2.2.4"]
 
 permissions:
   contents: write
@@ -19,9 +10,11 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      TAG: v2.2.4
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: c3a32a849f0cd8280a72ae27b381a41a84a2f017
 
       - uses: actions/setup-python@v5
         with:
@@ -38,12 +31,14 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
-          python -m pip install -q numpy scipy pillow pytest PyQt5
+          python -m pip install -q -r scripts/sam3-constraints.txt pillow pytest PyQt5
           python -m pytest -q
 
       - name: Build
         run: python scripts/build_release.py
 
+      - name: Verify plugin matches the tested ZIP
+        run: echo "87863893689efdd89716aac816b26e2165af11b17ef674a7a19255d4860ee83c  dist/SAM3MagicWand-2.2.4-krita-plugin.zip" | sha256sum -c -
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,4 +46,30 @@ jobs:
           notes="docs/release-notes/$TAG.md"
           if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
           gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt \
-            --title "SAM3 Magic Wand $TAG" --target "$GITHUB_SHA" "$@"
+            --title "SAM3 Magic Wand $TAG" --target "c3a32a849f0cd8280a72ae27b381a41a84a2f017" "$@"
+
+  krita:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c3a32a849f0cd8280a72ae27b381a41a84a2f017
+      - name: Test the button inside Krita
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends krita python3-pyqt5 python3-scipy python3-pil xvfb xauth
+          mkdir -p ~/.config ~/.local/share/krita/pykrita
+          cp -r krita/* ~/.local/share/krita/pykrita/
+          python3 scripts/build_release.py
+          python3 /usr/share/krita/pykrita/plugin_importer/plugin_importer.py dist/*-krita-plugin.zip ~/.local/share/krita | tee /tmp/import.log
+          grep -F 'Overwriting plugin:' /tmp/import.log
+          test -f ~/.local/share/krita/pykrita/sam3_magic_wand/_engine/sam3_wand_engine/engines/sam31.py
+          printf '\n' >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
+          cat tests/krita_smoke.py >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
+          printf '[python]\nenable_sam3_magic_wand=true\n' > ~/.config/kritarc
+          /usr/bin/python3 -c "from PIL import Image; i = Image.new('RGB',(200,120),'white'); i.paste('red',(20,20,80,80)); i.save('/tmp/test.ppm')"
+          timeout 50s xvfb-run -a krita --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result
+          grep -F 'Krita toolbox smoke test passed' /tmp/result
