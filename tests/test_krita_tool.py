@@ -753,3 +753,67 @@ def test_horizontal_slip_and_real_mouse_after_pen_hover(rig):
     rig.mouse(QtCore.QEvent.MouseButtonRelease, 53, 50)
     rig.settle()
     assert rig.sel()[50, 50]
+
+
+@pytest.mark.parametrize("action", ["subtract", "intersect"])
+def test_emptied_selection_stays_empty_for_the_same_action(rig, action):
+    rig.config.set("antialias", False)  # no soft edge left after subtracting
+    start(rig)
+    rig.click(50, 50)
+    assert rig.sel()[50, 50]
+    rig.config.set("operation", action)
+    rig.click(50 if action == "subtract" else 150, 50)
+    assert rig.doc.selection() is None or rig.doc.selection().width() == 0
+    # the next clicks of the same action must not select anything
+    for x in (150, 50):
+        rig.click(x, 50)
+        assert rig.sel() is None or not rig.sel().any()
+    # a fresh start (Enter) with an empty selection seeds again
+    rig.key(Qt.Key_Return)
+    rig.click(150, 50)
+    assert rig.sel()[50, 150] and not rig.sel()[50, 50]
+
+
+def test_similar_preview_waits_until_the_pointer_rests(rig):
+    from PyQt5.QtTest import QTest
+    from sam3_magic_wand import tool as tool_mod
+    rig.config.set("mode", "similar")
+    start(rig)
+    sent = []
+    submit = rig.tool.client.submit
+
+    def counting(method, params=None, *a, **kw):
+        if kw.get("slot") == "hover":
+            sent.append(params["object"])
+        return submit(method, params, *a, **kw)
+
+    rig.tool.client.submit = counting
+    times = []
+    for i in range(25):
+        rig.mouse(QtCore.QEvent.MouseMove, 25 + i * 2, 50, Qt.NoButton, Qt.NoButton)
+        times.append(time.monotonic())
+        QTest.qWait(10)
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    if max(gaps) < tool_mod.SIMILAR_HOVER_REST_MS / 1000.0 * 0.8:  # (a stalled test machine rests too)
+        assert sent == []  # 250 ms of motion, never resting: no search yet
+    wait(lambda: rig.tool.hover_view() is not None)
+    assert len(sent) == 1 and sent[0]["type"] == "concept"
+    # tiny jitter of a resting pointer does not start another search
+    rig.mouse(QtCore.QEvent.MouseMove, 73.5, 50.5, Qt.NoButton, Qt.NoButton)
+    QTest.qWait(tool_mod.SIMILAR_HOVER_REST_MS + 60)
+    assert len(sent) == 1
+
+
+def test_box_preview_survives_dragging_past_the_image_edge(rig):
+    from PyQt5.QtTest import QTest
+    start(rig)
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 120, 20)
+    for x, y in ((150, 50), (190, 90), (215, 130)):  # the image is 200 x 120
+        rig.mouse(QtCore.QEvent.MouseMove, x, y, Qt.NoButton, Qt.LeftButton)
+        QTest.qWait(10)
+    assert not rig.tool._inside_image(rig.tool.widget_to_image(Rig.wpos(215, 130)))
+    wait(lambda: rig.tool.hover_view() is not None)
+    assert rig.tool.drag_view() is not None
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 215, 130)
+    rig.settle()
+    assert rig.sel()[50, 150] and rig.tool.hover_view() is None

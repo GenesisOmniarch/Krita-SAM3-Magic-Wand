@@ -42,6 +42,10 @@ log = logging.getLogger(__name__)
 
 DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
 HOVER_MAX_SIDE = 1024
+# "Similar" runs a whole SAM3 concept search per preview: wait until the
+# pointer rests instead of keeping the GPU busy while it moves.
+SIMILAR_HOVER_REST_MS = 150
+SIMILAR_HOVER_MIN_MOVE = 3.0  # screen pixels
 
 ET = QEvent.Type
 MOUSE_EVENTS = {ET.MouseButtonPress, ET.MouseButtonRelease, ET.MouseMove, ET.MouseButtonDblClick}
@@ -115,6 +119,9 @@ class Session:
         self.applied_bounds = None
         self.last_edit = None
         self.resends = 0  # image re-sends after "unknown image" answers
+        # True once the session's selection was non-empty: from then on an
+        # empty selection is the result of a subtract/intersect, not a blank start
+        self.had_selection = not kg.is_empty_selection(original)
 
 
 class MagicWandTool(QObject):
@@ -616,9 +623,10 @@ class MagicWandTool(QObject):
         op = self.config.get("operation")
         if op in ("subtract", "intersect"):
             # A shared action may outlive the selection made by another tool.
-            # Seed the first mask without changing Krita's stored action.
+            # Seed the first mask without changing Krita's stored action, but
+            # never after this session subtracted/intersected down to nothing.
             session = self.session
-            if session is None or not session.requested:
+            if session is None or not (session.requested or session.had_selection):
                 doc = self._doc()
                 if doc is not None and kg.is_empty_selection(doc.selection()):
                     return "replace"
@@ -961,6 +969,7 @@ class MagicWandTool(QObject):
                 s.kdoc.setSelection(None)
             else:
                 s.kdoc.setSelection(final)
+                s.had_selection = True
             s.applied_limit = limit
             s.applied = comp
             s.applied_bounds = kg.selection_bounds(s.kdoc.selection())
@@ -1039,29 +1048,49 @@ class MagicWandTool(QObject):
             self._clear_hover()
             return
         ipt = self.widget_to_image(wpos)
-        if not self._inside_image(ipt):
+        dragging = self._press is not None and self._press["drag"]
+        # A box may be dragged past the image edge: it is clipped, not dropped.
+        if ipt is None or (not dragging and not self._inside_image(ipt)):
             self._clear_hover()
             return
         self._hover_mods_op = self._hover_op(mods)
         if self._hover is not None and self._hover["op"] != self._hover_mods_op:
             self._hover["op"] = self._hover_mods_op
             self._update_overlay()
-        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < 1.0:
+        similar = self.config.get("mode") == "similar"
+        min_move = SIMILAR_HOVER_MIN_MOVE if similar else 1.0
+        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < min_move:
             self._hover_want = None
+            self._hover_timer.stop()
             return
-        # Throttle, don't debounce. Never restart a running timer on motion.
-        # EngineClient coalesces queued work in the hover slot behind clicks.
         self._hover_want = (ipt, QPointF(wpos))
-        if self.client.state == READY and not self._hover_timer.isActive():
-            self._hover_timer.start(min(100, max(0, self.config.get("hover_delay"))))
+        if self.client.state != READY:
+            return  # sent once the engine is ready
+        delay = min(100, max(0, self.config.get("hover_delay")))
+        if similar:
+            # Debounce: restarting the timer on every move means the costly
+            # search runs only where the pointer rests.
+            self._hover_timer.start(max(SIMILAR_HOVER_REST_MS, delay))
+        elif not self._hover_timer.isActive():
+            # Throttle, don't debounce. Never restart a running timer on motion.
+            # EngineClient coalesces queued work in the hover slot behind clicks.
+            self._hover_timer.start(delay)
 
     def _refresh_hover_request(self) -> None:
         self._hover_gen += 1
         if self._hover_want is not None or self._hover is not None:
             self._hover_sent_wpos = None
             if self._mouse_wpos is not None:
-                self._hover_want = (self.widget_to_image(self._mouse_wpos), QPointF(self._mouse_wpos))
-                self._hover_timer.start(0)
+                ipt = self.widget_to_image(self._mouse_wpos)
+                dragging = self._press is not None and self._press["drag"]
+                if ipt is None or (not dragging and not self._inside_image(ipt)):
+                    self._clear_hover()  # zoomed/panned so the image is no longer under the cursor
+                    return
+                self._hover_want = (ipt, QPointF(self._mouse_wpos))
+                # zooming with the wheel moves the view on every tick: let
+                # the costly "similar" search wait until it stops
+                similar = self.config.get("mode") == "similar"
+                self._hover_timer.start(SIMILAR_HOVER_REST_MS if similar else 0)
 
     def _send_hover(self) -> None:
         want, self._hover_want = self._hover_want, None
