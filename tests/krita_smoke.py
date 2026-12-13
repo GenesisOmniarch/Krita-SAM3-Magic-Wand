@@ -121,14 +121,17 @@ def check_toolbox():
                 0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height()).toImage()
             xf = tool.image_to_widget()
             dark = 0
-            # A clicked selection is a little larger than the square (its edge
-            # is smoothed), so look across a band on both sides of each edge.
+            # Cross each edge pixel by pixel on screen (the ants are 1 px thin,
+            # whatever the zoom); a clicked selection is a little larger than
+            # the square, its edge being smoothed.  Count the crossings with ants.
             for t in range(26, 75, 2):
-                for k in range(-6, 7):
-                    for ix, iy in ((t, 20 + k), (20 + k, t), (t, 80 + k), (80 + k, t)):
-                        q = xf.map(QtCore.QPointF(ix + 0.5, iy + 0.5)).toPoint()
+                for ix, iy, horizontal in ((t, 20, True), (20, t, False), (t, 80, True), (80, t, False)):
+                    c = xf.map(QtCore.QPointF(ix, iy)).toPoint()
+                    for d in range(-15, 16):
+                        q = c + (QtCore.QPoint(0, d) if horizontal else QtCore.QPoint(d, 0))
                         if img.rect().contains(q) and img.pixelColor(q).lightness() < 70:
                             dark += 1
+                            break
             return dark
 
         assert tool.canvas.rect().contains(pos)
