@@ -71,7 +71,14 @@ first click / frees the image.
  "ephemeral": false}
 ```
 
-or a concept object:
+For colour selection, use `type: "color"` or `type: "boundary"` with the same
+points and optional box. A box seeds its centre and clips the colour search.
+`tolerance` (0–255) is the largest allowed RGB channel difference.
+`contiguous` and `spread` (0–100) apply to colour matches. Boundary mode takes
+`boundary` (#RRGGBB) and `gap` (0–64 full-resolution pixels).
+The optional `post.dark_stop` (1–255, 0 disables) limits positive growth by luminance.
+
+Alternatively, use a concept object:
 
 ```json
 {"id": 3, "type": "concept", "text": "person" | null,
@@ -102,7 +109,7 @@ Payload: the `width*height` uint8 alpha of the crop at (`x`, `y`) in output
 pixels (= image pixels × `scale`; `scale` is 1 in `full` mode), followed by an
 equally sized edge plane when `edge` is true.  The plug-in writes the alpha
 into a Krita `Selection` with `setPixelData(data, x, y, width, height)` and
-combines the objects with `Selection.add/subtract/intersect`.
+combines the objects with `Selection.add/subtract/intersect/symmetricdifference`.
 
 ### `shutdown`
 
