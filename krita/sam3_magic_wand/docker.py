@@ -185,17 +185,13 @@ class WandPanel(QtWidgets.QWidget):
         self.sens_slider.valueChanged.connect(self._sens_changed)
         self.sens_slider.sliderReleased.connect(lambda: self._sens_changed(self.sens_slider.value(), final=True))
 
-        self.hover = QtWidgets.QCheckBox(_("Hover preview"))
-        self.hover.setToolTip(_("Show the object under the cursor before clicking"))
-        self.hover.toggled.connect(lambda on: self._set("hover", on))
         outer.addLayout(form)
 
         preview = _Collapsible(_("Preview"), False)
-        self.hover_delay = _spin(0, 2000, 10, 0, "ms")
+        self.hover_delay = _spin(0, 100, 5, 0, "ms")
         self.hover_opacity = _spin(0, 100, 5, 0, "%")
-        preview.form.addRow(self.hover)
         preview.form.addRow(_("Opacity"), self.hover_opacity)
-        preview.form.addRow(_("Delay"), self.hover_delay)
+        preview.form.addRow(_("Update interval"), self.hover_delay)
         for key in ("hover_delay", "hover_opacity"):
             getattr(self, key).valueChanged.connect(lambda v, k=key: self._set(k, int(v)))
 
@@ -355,7 +351,6 @@ class WandPanel(QtWidgets.QWidget):
             self.stop_button.setChecked(c.get("dark_stop") > 0)
             self._enable_stop(c.get("grow"))
             self._mode_controls()
-            self.hover.setChecked(c.get("hover"))
             self.sample.setCurrentIndex(max(0, self.sample.findData(c.get("sample"))))
             self.labels.setVisible(c.get("sample") == "labels")
             for i, b in enumerate(self.swatches):
@@ -415,8 +410,6 @@ class WandPanel(QtWidgets.QWidget):
         mode = self.mode.currentData()
         self.color_options.setVisible(mode in ("color", "boundary"))
         self.sens_slider.setEnabled(mode == "object")
-        self.hover_delay.setEnabled(self.config.get("hover"))
-        self.hover_opacity.setEnabled(self.config.get("hover"))
         self.boundary.setVisible(mode == "boundary")
         self.contiguous.setVisible(mode == "color")
         color = QtGui.QColor(self.config.get("boundary"))
@@ -444,7 +437,7 @@ class WandPanel(QtWidgets.QWidget):
     def _reset(self):
         # Keep paths, runtime settings, and the current selection intact.
         keys = ("operation", "mode", "sample", "labels", "limit_selection", "contiguous", "boundary", "tolerance",
-                "spread", "gap", "dark_stop", "hover", "hover_delay", "hover_opacity", "antialias", "grow", "feather",
+                "spread", "gap", "dark_stop", "hover_delay", "hover_opacity", "antialias", "grow", "feather",
                 "smooth", "edge_refine", "fill_holes", "hole_limit", "min_island")
         changed_source = self.config.get("sample") != DEFAULTS["sample"]
         for key in keys:
@@ -463,7 +456,7 @@ class WandPanel(QtWidgets.QWidget):
         self.config.set(key, value)
         if key in ("sample", "labels", "max_side"):
             self.tool.source_changed()
-        elif key in ("operation", "mode", "hover", "hover_delay", "hover_opacity"):
+        elif key in ("operation", "mode", "hover_delay", "hover_opacity"):
             self.tool._clear_hover()
         if key in ("python", "checkpoint", "engine") and self.tool.client.is_running():
             self.tool.restart_engine()

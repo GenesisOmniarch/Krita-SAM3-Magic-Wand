@@ -38,7 +38,8 @@ def check_toolbox():
                 rect = QtCore.QRect(b.mapTo(grid, QtCore.QPoint()), b.size())
                 assert not rect.intersects(button.geometry()), (b.objectName(), rect)
         tool = get_tool()
-        tool.client.ensure_started = lambda: None
+        tool.config.set("python", "/usr/bin/python3")
+        tool.config.set("engine", "mock")
         options = win.findChild(QtWidgets.QDockWidget, "sharedtooldocker")
         assert options is not None
         original = options.widget()
@@ -53,6 +54,37 @@ def check_toolbox():
         for strip in (panel.operation, panel.sample, panel.mode):
             print("Option icons", [(b.objectName(), not b.icon().isNull()) for b in strip.group.buttons()], flush=True)
             assert all(not b.icon().isNull() for b in strip.group.buttons())
+        # A 200x120 white test image has a red square at (20,20)-(80,80).
+        # Exercise real canvas events and Krita's selection, with mock inference.
+        def wait_for(predicate):
+            for _ in range(200):
+                if predicate():
+                    return
+                QTest.qWait(50)
+            raise AssertionError((tool.client.state, tool.client.detail, tool._message))
+
+        wait_for(lambda: tool.client.state == "ready")
+        pos = tool.image_to_widget().map(QtCore.QPointF(50, 50)).toPoint()
+        assert tool.canvas.rect().contains(pos)
+        doc = app.activeDocument()
+        for action in ("intersect", "subtract", "replace"):
+            if action != "intersect":
+                tool.finish()
+                doc.setSelection(None)
+                QTest.qWait(100)
+                panel.operation.group.button(panel.operation.findData(action)).click()
+            assert doc.selection() is None
+            QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(8, 0))
+            QTest.mouseMove(tool.canvas, pos)
+            wait_for(lambda: tool.hover_view() is not None)
+            assert doc.selection() is None
+            QTest.mouseClick(tool.canvas, QtCore.Qt.LeftButton, pos=pos)
+            wait_for(lambda: doc.selection() is not None)
+            sel = doc.selection()
+            assert bytes(sel.pixelData(50, 50, 1, 1))[0] > 128
+            assert bytes(sel.pixelData(150, 50, 1, 1))[0] == 0
+            assert tool.hover_view() is None and panel.operation.currentData() == action
+            print("One click passed", action, sel.x(), sel.y(), sel.width(), sel.height(), flush=True)
         QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
         QTest.mouseClick(panel.mode.group.button(1), QtCore.Qt.LeftButton)
@@ -62,7 +94,7 @@ def check_toolbox():
         from sam3_magic_wand.kritaglue import capture_image
         doc = app.activeDocument()
         params, data = capture_image(doc, True, 512, {doc.activeNode().colorLabel()})
-        assert data[:3] == bytes([255, 0, 0]) and doc.activeNode().visible()
+        assert data[:3] == bytes([255, 255, 255]) and doc.activeNode().visible()
         print("Label projection passed", flush=True)
         assert panel.boundary.isVisible() and panel.gap.isVisible()
         panel.grow.setValue(3)

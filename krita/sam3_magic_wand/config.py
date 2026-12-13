@@ -33,7 +33,6 @@ DEFAULTS = {
     "smooth": 0.0,
     "hole_limit": 0.0,
     "sensitivity": 0.0,  # -1 .. +1, default for new objects
-    "hover": True,
     "sample": "merged",  # "merged" | "layer" | "labels"
     "labels": "",
     "min_score": 0.5,

@@ -151,6 +151,7 @@ class MagicWandTool(QObject):
         self._hooked_windows: set = set()
         self._last_xform = None
 
+        self._tracking_before = None
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
         self._hover_timer.timeout.connect(self._send_hover)
@@ -204,9 +205,8 @@ class MagicWandTool(QObject):
         if app is not None:
             app.removeEventFilter(self)
         self._tick.stop()
-        self._hover_timer.stop()
+        self._clear_hover()
         self._press = None
-        self._hover = None
         self._detach()
 
     def shutdown(self) -> None:
@@ -257,7 +257,8 @@ class MagicWandTool(QObject):
         if not self.active:
             return
         self._end_session()
-        self._hover = None
+        self._clear_hover()
+        self.image = None
         QTimer.singleShot(0, self._attach)
 
     def _attach(self) -> None:
@@ -275,10 +276,20 @@ class MagicWandTool(QObject):
             log.warning("canvas widget not found")
             return
         self.window, self.view, self.canvas = win, view, canvas
+        self._tracking_before = canvas.hasMouseTracking()
+        canvas.setMouseTracking(True)
         self.overlay = Overlay(self, canvas)
         self._last_xform = None
 
     def _detach(self) -> None:
+        self._clear_hover()
+        self._press = None
+        if self.canvas is not None and self._tracking_before is not None:
+            try:
+                self.canvas.setMouseTracking(self._tracking_before)
+            except RuntimeError:
+                pass
+        self._tracking_before = None
         if self.overlay is not None:
             try:
                 self.overlay.hide()
@@ -388,7 +399,7 @@ class MagicWandTool(QObject):
                     self._release_at(wpos)
                     return True
                 return t != ET.MouseMove
-            if time.monotonic() < self._tablet_until or (is_synthesized_mouse(ev) and p is None and self._recent_pen()):
+            if is_synthesized_mouse(ev) and p is None and self._recent_pen():
                 # mouse events made up from the pen we already handled
                 return t != ET.MouseMove
             return self._mouse(ev, t, wpos)
@@ -410,6 +421,7 @@ class MagicWandTool(QObject):
     def _cancel_press(self) -> None:
         if self._press is not None:
             self._press = None
+            self._clear_hover()
             self._update_overlay()
 
     @staticmethod
@@ -440,7 +452,10 @@ class MagicWandTool(QObject):
                     return False
                 self._drag_to(wpos)
                 return True
-            self._hover_at(wpos, _mods(ev))
+            if ev.buttons() or self._held_keys:
+                self._clear_hover()
+            else:
+                self._hover_at(wpos, _mods(ev))
             return False
         if t == ET.MouseButtonRelease:
             if self._press is None or ev.button() != self._press["button"]:
@@ -465,7 +480,10 @@ class MagicWandTool(QObject):
                     return False
                 self._drag_to(wpos)
                 return True
-            self._hover_at(wpos, _mods(ev))
+            if ev.buttons() or self._held_keys:
+                self._clear_hover()
+            else:
+                self._hover_at(wpos, _mods(ev))
             return False
         if t == ET.TabletRelease:
             if self._press is None:
@@ -487,7 +505,11 @@ class MagicWandTool(QObject):
             "cur": QPointF(wpos),
             "tablet": tablet,
         }
-        self._clear_hover(keep_timer=False)
+        self._mouse_wpos = QPointF(wpos)
+        if button == B.LeftButton:
+            self._hover_at(wpos, mods)
+        else:
+            self._clear_hover()
         self._update_overlay()
         return True
 
@@ -496,11 +518,14 @@ class MagicWandTool(QObject):
         p["cur"] = QPointF(wpos)
         if not p["drag"] and distance(wpos, p["wpos"]) >= DRAG_THRESHOLD and p["button"] == B.LeftButton:
             p["drag"] = True
+            self._clear_hover()
         if p["drag"]:
+            self._hover_at(wpos, p["mods"])
             self._update_overlay()
 
     def _release_at(self, wpos) -> None:
         p, self._press = self._press, None
+        self._clear_hover()
         a = self.widget_to_image(p["wpos"])
         if a is None:
             return
@@ -510,6 +535,9 @@ class MagicWandTool(QObject):
             box = self._clip_box([a.x(), a.y(), b.x(), b.y()])
             if box is not None:
                 self.box_select(box, shift, alt, ctrl)
+            elif self._inside_image(a):
+                # A slight horizontal/vertical slip is still a click.
+                self.click(a.x(), a.y(), False, shift, alt, ctrl)
         elif self._inside_image(a):
             self.click(a.x(), a.y(), p["button"] == B.RightButton, shift, alt, ctrl)
         self._update_overlay()
@@ -543,6 +571,7 @@ class MagicWandTool(QObject):
         action = self._key_action(key, shift, ctrl)
         if action is None:
             if t == ET.KeyPress and not ev.isAutoRepeat() and key in NAV_HOLD_KEYS:
+                self._clear_hover()
                 self._held_keys.add(key)  # Space, R held: the drag is Krita's navigation
             if t == ET.ShortcutOverride and ctrl and key not in NAV_CTRL_KEYS and key not in MODIFIER_KEYS:
                 # another shortcut may change the selection (deselect, invert...):
@@ -582,7 +611,18 @@ class MagicWandTool(QObject):
     # ------------------------------------------------------------------
 
     def _operation(self, shift, alt):
-        return op_for(shift, alt) if shift or alt else self.config.get("operation")
+        if shift or alt:
+            return op_for(shift, alt)
+        op = self.config.get("operation")
+        if op in ("subtract", "intersect"):
+            # A shared action may outlive the selection made by another tool.
+            # Seed the first mask without changing Krita's stored action.
+            session = self.session
+            if session is None or not session.requested:
+                doc = self._doc()
+                if doc is not None and kg.is_empty_selection(doc.selection()):
+                    return "replace"
+        return op
 
     def _point_method(self):
         mode = self.config.get("mode")
@@ -874,7 +914,7 @@ class MagicWandTool(QObject):
         sel = None
         if not result.get("empty"):
             sel = kg.make_selection(payload[: result["width"] * result["height"]], result["x"], result["y"], result["width"], result["height"])
-        elif (result.get("info") or {}).get("type") == "concept":
+        else:
             self._flash(_("Nothing found"), "info", 2.0)
         s.masks[oid] = (key, sel, result)
         self._maybe_apply()
@@ -977,7 +1017,8 @@ class MagicWandTool(QObject):
                     self._flash(error or _("Engine error"), "error", 6.0)
 
         self.client.submit("add_image", params, ref.payload, callback=done, slot=("image", ref.image_id), priority=P_IMAGE)
-        self.client.submit("prepare", {"image_id": ref.image_id}, slot=("prepare",), priority=P_IMAGE)
+        if self.config.get("mode") not in ("color", "boundary"):
+            self.client.submit("prepare", {"image_id": ref.image_id}, slot=("prepare",), priority=P_IMAGE)
 
     def _prefetch(self) -> None:
         if self.active and self._doc() is not None:
@@ -994,7 +1035,8 @@ class MagicWandTool(QObject):
         return self._operation(shift, alt)
 
     def _hover_at(self, wpos, mods) -> None:
-        if not self.config.get("hover") or self.client.state != READY:
+        if self._held_keys or (self._press and self._press["button"] != B.LeftButton):
+            self._clear_hover()
             return
         ipt = self.widget_to_image(wpos)
         if not self._inside_image(ipt):
@@ -1004,10 +1046,14 @@ class MagicWandTool(QObject):
         if self._hover is not None and self._hover["op"] != self._hover_mods_op:
             self._hover["op"] = self._hover_mods_op
             self._update_overlay()
-        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < 3.0:
+        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < 1.0:
+            self._hover_want = None
             return
+        # Throttle, don't debounce. Never restart a running timer on motion.
+        # EngineClient coalesces queued work in the hover slot behind clicks.
         self._hover_want = (ipt, QPointF(wpos))
-        self._hover_timer.start(self.config.get("hover_delay"))
+        if self.client.state == READY and not self._hover_timer.isActive():
+            self._hover_timer.start(min(100, max(0, self.config.get("hover_delay"))))
 
     def _refresh_hover_request(self) -> None:
         self._hover_gen += 1
@@ -1015,11 +1061,11 @@ class MagicWandTool(QObject):
             self._hover_sent_wpos = None
             if self._mouse_wpos is not None:
                 self._hover_want = (self.widget_to_image(self._mouse_wpos), QPointF(self._mouse_wpos))
-                self._hover_timer.start(self.config.get("hover_delay"))
+                self._hover_timer.start(0)
 
     def _send_hover(self) -> None:
         want, self._hover_want = self._hover_want, None
-        if not self.config.get("hover") or want is None or not self.active or self._press is not None or self.client.state != READY:
+        if want is None or not self.active or self.client.state != READY:
             return
         ipt, wpos = want
         if ipt is None:
@@ -1035,6 +1081,17 @@ class MagicWandTool(QObject):
                "threshold": -sens * SENSITIVITY_SCALE}
         if self.config.get("mode") == "similar":
             obj = {"id": 1, "type": "concept", "seed_points": obj["points"], "min_score": self.config.get("min_score")}
+        drag = self.drag_view()
+        if drag:
+            box = self._clip_box(drag["box"])
+            if box is None:
+                return
+            if obj["type"] == "concept":
+                obj.pop("seed_points")
+                obj["boxes"] = [box + [1]]
+            else:
+                obj.pop("points")
+                obj["box"] = box
         params = {
             "image_id": img.image_id,
             "doc": "hover",
@@ -1049,8 +1106,8 @@ class MagicWandTool(QObject):
     def _on_hover(self, image_id, gen, ok, result, payload, error) -> None:
         if not ok or not self.active or self.image is None or image_id != self.image.image_id:
             return
-        if gen != self._hover_gen or self._press is not None:
-            return  # the cursor left, a click started or the settings changed meanwhile
+        if gen != self._hover_gen:
+            return  # cursor left, click completed or settings changed
         if result.get("empty"):
             self._hover = None
             self._update_overlay()
@@ -1082,12 +1139,11 @@ class MagicWandTool(QObject):
             self._hover["op"] = self._hover_mods_op
             self._update_overlay()
 
-    def _clear_hover(self, keep_timer: bool = False) -> None:
+    def _clear_hover(self) -> None:
         self._hover_gen += 1
         self.client.cancel("hover")
-        if not keep_timer:
-            self._hover_timer.stop()
-            self._hover_want = None
+        self._hover_timer.stop()
+        self._hover_want = None
         self._hover_sent_wpos = None
         if self._hover is not None:
             self._hover = None
@@ -1096,7 +1152,7 @@ class MagicWandTool(QObject):
     def hover_view(self):
         """Hover preview for the overlay (images coloured for the current op)."""
         h = self._hover
-        if h is None or self._press is not None:
+        if h is None:
             return None
         if h["rendered_op"] != h["op"]:
             col = OP_COLOURS.get(h["op"], QColor(30, 150, 255))
@@ -1160,6 +1216,8 @@ class MagicWandTool(QObject):
             self._sent_images.clear()
         if state == READY and self.active:
             QTimer.singleShot(0, self._prefetch)
+            if self._hover_want is not None:
+                self._hover_timer.start(0)
             if self.session is not None:  # requests lost in a crash/restart
                 QTimer.singleShot(0, self._request_masks)
         st, text = self.status_text()
@@ -1174,6 +1232,8 @@ class MagicWandTool(QObject):
         xf = self.image_to_widget()
         k = kg.transform_key(xf) if xf is not None else None
         flashing = bool(self._message[0]) and time.monotonic() < self._message[2] + 0.2
+        if k != self._last_xform and self._last_xform is not None:
+            self._refresh_hover_request()
         if k != self._last_xform or animating or flashing:
             self._last_xform = k
             self._update_overlay()

@@ -51,7 +51,7 @@ _JA = {
     "All holes": "すべての穴",
     "Preview": "プレビュー",
     "Opacity": "不透明度",
-    "Delay": "表示までの時間",
+    "Update interval": "更新間隔",
     "Reset": "初期化",
     "Reset selection options without changing the engine": "エンジン設定を残し、選択ツールの設定を初期値に戻します",
     "Object": "オブジェクト",
@@ -78,7 +78,7 @@ _JA = {
     "Undo": "元に戻す",
     "Redo": "やり直す",
     "Delete": "削除",
-    "Finish": "確定",
+    "Finish": "調整終了",
     "Cancel": "キャンセル",
     "Refinement": "仕上げ",
     "Antialiasing": "アンチエイリアス",
@@ -118,13 +118,13 @@ _JA = {
     "objects": "個",
     "px": "px",
     "Help text": (
-        "クリック: 選択方法と合成方法に従って選択\n"
+        "左クリックで選択（Enter 不要）\n"
         "Shift+クリック: 追加 / Alt+クリック: 減算 / Shift+Alt+クリック: 交差\n"
         "右クリック: 直前の物体から除外 / Ctrl+クリック: 直前の物体に含める\n"
         "ドラッグ: 矩形で選択 (修飾キーは同じ) / Ctrl+ドラッグ: 直前の物体の矩形\n"
         "[ ]: 感度 / Backspace: 直前のクリックを取消\n"
         "Ctrl+Z / Ctrl+Shift+Z: 取り消し / やり直し\n"
-        "Enter: 確定 / Esc: 開始前の選択範囲に戻す\n"
+        "Enter で調整を終了（任意） / Esc: 開始前の選択範囲に戻す\n"
         "ホイール・中ボタン・Space: 通常どおりキャンバス操作"
     ),
 }
@@ -137,7 +137,7 @@ _EN_OVERRIDES = {
         "Drag: select with a box (same modifiers) / Ctrl+drag: box for the last object\n"
         "[ ]: sensitivity / Backspace: undo the last click\n"
         "Ctrl+Z / Ctrl+Shift+Z: undo / redo\n"
-        "Enter: finish / Esc: back to the selection before\n"
+        "Enter: end refinement (optional) / Esc: back to the selection before\n"
         "Wheel, middle button, Space: canvas navigation as usual"
     ),
 }

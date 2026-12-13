@@ -604,7 +604,7 @@ def test_hover_and_layer_options(rig):
     wait(lambda: rig.tool._hover is not None)
     assert rig.tool._hover_timer.interval() == 5
     assert rig.tool.hover_view()["fill"].pixelColor(10, 10).alpha() == 0
-    panel.hover.setChecked(False)
+    QtWidgets.QApplication.sendEvent(rig.canvas, QtCore.QEvent(QtCore.QEvent.Leave))
     assert rig.tool.hover_view() is None
     old = rig.tool.image
     panel.sample.setCurrentIndex(panel.sample.findData("layer"))
@@ -684,3 +684,72 @@ def test_color_fill_cannot_cross_initial_selection(rig):
     panel.limit_selection.setChecked(False)
     rig.settle()
     assert rig.sel()[40, 70]
+
+
+@pytest.mark.parametrize("action", ["replace", "intersect", "subtract", "xor", "add"])
+def test_first_unmodified_click_selects_even_with_shared_action(rig, action):
+    rig.config.set("operation", action)
+    start(rig)
+    rig.click(50, 50)
+    mask = rig.sel()
+    assert mask is not None and mask[50, 50] and not mask[50, 150]
+    assert rig.config.get("operation") == action
+    assert rig.doc.set_calls == 1
+    rig.tool.set_active(False)
+    assert rig.sel()[50, 50]
+
+
+def test_shared_subtract_and_intersect_still_apply_to_existing_selection(rig):
+    start(rig)
+    rig.click(50, 50)
+    rig.click(150, 50, mods=Qt.ShiftModifier)
+    rig.config.set("operation", "subtract")
+    rig.click(150, 50)
+    assert rig.sel()[50, 50] and not rig.sel()[50, 150]
+    rig.config.set("operation", "intersect")
+    rig.click(50, 50)
+    assert rig.sel()[50, 50] and not rig.sel()[50, 150]
+
+
+def test_preview_updates_while_moving_pressing_and_dragging(rig):
+    from PyQt5.QtTest import QTest
+    rig.config.set("hover_delay", 50)
+    rig.canvas.setMouseTracking(False)
+    start(rig)
+    assert rig.canvas.hasMouseTracking()
+    for x in range(25, 70):
+        rig.mouse(QtCore.QEvent.MouseMove, x, 50, Qt.NoButton, Qt.NoButton)
+        if rig.tool.hover_view():
+            break
+        QTest.qWait(8)
+    assert rig.tool.hover_view() is not None and rig.sel() is None
+    rig.mouse(QtCore.QEvent.MouseButtonPress, x, 50)
+    assert rig.tool.hover_view() is not None
+    rig.mouse(QtCore.QEvent.MouseMove, 72, 74, Qt.NoButton, Qt.LeftButton)
+    wait(lambda: rig.tool.hover_view() is not None)
+    assert rig.tool.drag_view() is not None
+    assert rig.tool.hover_view()["w"] < 60
+    assert rig.sel() is None
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 72, 74)
+    rig.settle()
+    assert rig.sel()[60, 70] and rig.tool.hover_view() is None
+    rig.tool.set_active(False)
+    assert not rig.canvas.hasMouseTracking()
+
+
+def test_stationary_pointer_during_startup_gets_preview_and_one_click_selects(rig):
+    rig.tool.set_active(True)
+    rig.mouse(QtCore.QEvent.MouseMove, 50, 50, Qt.NoButton, Qt.NoButton)
+    wait(lambda: rig.tool.hover_view() is not None)
+    rig.click(50, 50)
+    assert rig.sel()[50, 50] and rig.tool.hover_view() is None
+
+
+def test_horizontal_slip_and_real_mouse_after_pen_hover(rig):
+    start(rig)
+    rig.tool._tablet_until = time.monotonic() + 0.4
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 50, 50)
+    rig.mouse(QtCore.QEvent.MouseMove, 53, 50, Qt.NoButton, Qt.LeftButton)
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 53, 50)
+    rig.settle()
+    assert rig.sel()[50, 50]
