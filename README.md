@@ -190,6 +190,7 @@ v2.0.2 から「ツール → スクリプト」のオン・オフメニュー�
 | チェックポイントが見つからない | `%LOCALAPPDATA%\SAM3MagicWand\models\sam3.1_multiplex.pt` に置くか、Docker の「エンジン」欄で指定 |
 | GPU メモリ不足 | Docker の「エンジン」欄で画像の最大辺を下げる / 追加引数に `--max-images 1` |
 | 「セグメント中…」のまま進まない | Docker の「エンジン再起動」 |
+| クリックしても選択範囲（点線）が出ない | 最新のプラグイン版 ZIP をインポートして Krita を再起動。直らなければ `%LOCALAPPDATA%\SAM3MagicWand\plugin.log` と `engine.log` を添えて報告してください |
 | プラグインがプラグインマネージャーに出ない | Krita 5.2 以降か確認。`%APPDATA%\krita\pykrita\` に `sam3_magic_wand.desktop` と `sam3_magic_wand` フォルダが並んでいるか確認 |
 
 ## その他の設定
