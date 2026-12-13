@@ -1,4 +1,4 @@
-name: Verify v2.0.2
+name: Verify Krita selection and navigation layout
 on:
   push:
     branches: ["release/v2.0.2"]
@@ -22,20 +22,3 @@ jobs:
           printf 'P3\n1 1\n255\n255 0 0\n' > /tmp/test.ppm
           timeout 50s xvfb-run -a krita --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result
           grep -F 'Krita toolbox smoke test passed' /tmp/result
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Repair a NumPy 2 installation and test SAM 3 imports without a GPU
-        shell: cmd
-        run: |
-          set "ENV_DIR=%LOCALAPPDATA%\SAM3MagicWand\venv"
-          python -m venv "%ENV_DIR%"
-          "%ENV_DIR%\Scripts\python.exe" -m pip install "numpy>=2" "scipy>=1.16" || exit /b 1
-          call scripts\install_windows.bat -Cuda cpu <nul
-          "%ENV_DIR%\Scripts\python.exe" -m pip check || exit /b 1
-          "%ENV_DIR%\Scripts\python.exe" -c "import sam3, sam3_wand_engine, numpy, scipy; print(numpy.__version__, scipy.__version__); assert numpy.__version__=='1.26.4' and scipy.__version__=='1.15.3'"

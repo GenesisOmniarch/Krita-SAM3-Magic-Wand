@@ -498,6 +498,8 @@ def test_toolbox_sam3_is_independent(rig, monkeypatch):
     wait(lambda: sam.y() >= section.geometry().bottom() + 1)
     assert not sam.geometry().intersects(navigation.geometry())
     assert grid.rect().contains(sam.geometry())
+    navigation.move(0, 30)  # native layout resets the navigation row after loading
+    wait(lambda: not sam.geometry().intersects(navigation.geometry()))
     QTest.mouseClick(sam, Qt.LeftButton)
     wait(lambda: rig.tool.client.state == "ready")
     assert rig.tool.active and sam.isChecked() and not native.isChecked()

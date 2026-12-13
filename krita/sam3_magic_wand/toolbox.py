@@ -35,7 +35,11 @@ class _SelectionButton(QtWidgets.QToolButton):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._place)
-        for w in [grid, section, *section.findChildren(QtWidgets.QToolButton)]:
+        # Krita can reset navigation to its original row without resizing the
+        # selection section (e.g. when the first document finishes loading).
+        layout = grid.layout()
+        sections = [layout.itemAt(i).widget() for i in range(layout.count())]
+        for w in [grid, *sections, *section.findChildren(QtWidgets.QToolButton)]:
             w.installEventFilter(self)
         self._place()
 
