@@ -1,0 +1,22 @@
+<html>
+<head><meta charset="utf-8"><title>SAM3 Magic Wand</title></head>
+<body>
+<h3>SAM3 Magic Wand / SAM3 マジックワンド</h3>
+<p>SAM 3.1 (sam3.1_multiplex.pt) による、物体を認識するマジックワンドです。
+キャンバスを直接クリックして使います。結果は Krita の選択範囲になります。</p>
+<p>オン/オフ: ツール &gt; スクリプト &gt; SAM3 Magic Wand (on/off)、または Docker「SAM3 マジックワンド」のボタン。</p>
+<table border="1" cellpadding="3" cellspacing="0">
+<tr><td>クリック</td><td>物体を選択 (置換)</td></tr>
+<tr><td>Shift / Alt / Shift+Alt + クリック</td><td>追加 / 減算 / 交差</td></tr>
+<tr><td>右クリック / Ctrl+クリック</td><td>直前の物体から除外 / 直前の物体に含める</td></tr>
+<tr><td>ドラッグ</td><td>矩形で選択 (Ctrl+ドラッグ: 直前の物体の矩形)</td></tr>
+<tr><td>[ ]</td><td>感度 (クリック後でも即時反映)</td></tr>
+<tr><td>Backspace / Ctrl+Z / Ctrl+Shift+Z</td><td>直前のクリックを取消 / 取り消し / やり直し</td></tr>
+<tr><td>Enter / Esc</td><td>確定 / 開始前の選択範囲に戻す</td></tr>
+</table>
+<p>ホイール・中ボタン・Space+ドラッグは Krita の通常のキャンバス操作です。</p>
+<p>The engine runs in its own Python (with PyTorch/CUDA) as a child process of Krita and
+communicates through pipes only: no server, no network port.
+Setup: scripts/setup_windows.ps1 in the repository.</p>
+</body>
+</html>

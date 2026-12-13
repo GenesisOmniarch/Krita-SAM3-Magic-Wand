@@ -34,15 +34,26 @@ def _src_coords(out_size: int, in_size: int) -> tuple[np.ndarray, np.ndarray, np
 def resize_bilinear(src: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
     """Bilinear resize of a 2-D float array (separable, memory friendly)."""
     src = np.asarray(src, dtype=np.float32)
-    in_h, in_w = src.shape
-    if (in_h, in_w) == (out_h, out_w):
+    if src.shape == (out_h, out_w):
         return src.copy()
-    y0, y1, wy = _src_coords(out_h, in_h)
-    x0, x1, wx = _src_coords(out_w, in_w)
-    rows = src[y0, :] * (1.0 - wy)[:, None] + src[y1, :] * wy[:, None]  # (out_h, in_w)
-    out = rows[:, x0]
+    return resize_bilinear_crop(src, out_h, out_w, 0, out_h, 0, out_w)
+
+
+def resize_bilinear_crop(
+    src: np.ndarray, out_h: int, out_w: int, y0: int, y1: int, x0: int, x1: int
+) -> np.ndarray:
+    """Rows ``y0:y1`` and columns ``x0:x1`` of ``resize_bilinear(src, out_h, out_w)``,
+    computed without rendering the rest of the image."""
+    src = np.asarray(src, dtype=np.float32)
+    in_h, in_w = src.shape
+    sy0, sy1, wy = _src_coords(out_h, in_h)
+    sx0, sx1, wx = _src_coords(out_w, in_w)
+    sy0, sy1, wy = sy0[y0:y1], sy1[y0:y1], wy[y0:y1]
+    sx0, sx1, wx = sx0[x0:x1], sx1[x0:x1], wx[x0:x1]
+    rows = src[sy0, :] * (1.0 - wy)[:, None] + src[sy1, :] * wy[:, None]  # (h, in_w)
+    out = rows[:, sx0]
     out *= 1.0 - wx
-    out += rows[:, x1] * wx
+    out += rows[:, sx1] * wx
     return out
 
 
@@ -245,6 +256,18 @@ def postprocess(
         soft = ndi.gaussian_filter(soft, sigma=max(params.feather * scale / 2.0, 0.3))
 
     return np.clip(np.round(soft * 255.0), 0, 255).astype(np.uint8)
+
+
+def post_margin(params: PostParams, scale: float = 1.0) -> int:
+    """How far (output pixels) post-processing can move the mask boundary;
+    used to crop work to the region around the object."""
+    m = 3.0
+    m += max(params.grow, 0.0) * scale
+    m += params.smooth * scale
+    m += params.feather * scale * 1.5
+    if params.edge_refine > 0:
+        m += max(1, round(params.edge_refine * scale)) * 3
+    return int(np.ceil(m))
 
 
 def edge_of(mask: np.ndarray, width: int = 1) -> np.ndarray:

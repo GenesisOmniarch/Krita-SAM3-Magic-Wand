@@ -1,0 +1,1080 @@
+"""The on-canvas magic wand.
+
+While the tool is on, an application-wide event filter takes left/right
+clicks and drags on Krita's canvas (Krita re-installs its own filter on the
+canvas widget at every focus change, so a filter on the widget itself would
+not stay first).  Wheel, middle button, Space/R-drags and everything outside
+the canvas go to Krita untouched, so zoom, pan and rotate work as usual.
+
+Every result becomes Krita's real selection (marching ants, one undo step per
+result, like Krita's own magic wand).  Within one *session* (from a plain
+click until Enter/Esc or another plain click) the clicked objects stay
+editable: extra include/exclude clicks, boxes, sensitivity, undo/redo.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import time
+
+from . import kritaglue as kg
+from .backend import ERROR, LOADING, P_HOVER, P_IMAGE, P_MASK, READY, STARTING, STOPPED, EngineClient
+from .config import Config
+from .document import SENSITIVITY_SCALE, SelectionDocument
+from .i18n import _
+from .overlay import OP_COLOURS, Overlay, distance, tinted
+from .qt_compat import (
+    QColor,
+    QEvent,
+    QObject,
+    QPointF,
+    Qt,
+    QTimer,
+    QtWidgets,
+    event_pos,
+    is_synthesized_mouse,
+    pyqtSignal,
+)
+
+log = logging.getLogger(__name__)
+
+DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
+HOVER_DELAY_MS = 30
+HOVER_MAX_SIDE = 1024
+
+ET = QEvent.Type
+MOUSE_EVENTS = {ET.MouseButtonPress, ET.MouseButtonRelease, ET.MouseMove, ET.MouseButtonDblClick}
+TABLET_EVENTS = {ET.TabletPress, ET.TabletMove, ET.TabletRelease}
+KEY_EVENTS = {ET.KeyPress, ET.KeyRelease, ET.ShortcutOverride}
+OTHER_EVENTS = {ET.Leave, ET.Enter, ET.Resize, ET.Wheel, ET.FocusIn, ET.FocusOut}
+WATCHED = MOUSE_EVENTS | TABLET_EVENTS | KEY_EVENTS | OTHER_EVENTS
+
+K = Qt.Key
+M = Qt.KeyboardModifier
+B = Qt.MouseButton
+MODIFIER_KEYS = {K.Key_Shift, K.Key_Control, K.Key_Alt, K.Key_Meta, K.Key_AltGr}
+# Ctrl+<key> shortcuts that only move the view: they do not end a session
+NAV_CTRL_KEYS = {K.Key_Plus, K.Key_Minus, K.Key_Equal, K.Key_0, K.Key_1, K.Key_2, K.Key_3, K.Key_Space}
+
+
+def _mods(ev):
+    m = ev.modifiers()
+    return bool(m & M.ShiftModifier), bool(m & M.AltModifier), bool(m & M.ControlModifier)
+
+
+def op_for(shift: bool, alt: bool) -> str:
+    """Krita's selection modifier convention."""
+    if shift and alt:
+        return "intersect"
+    if shift:
+        return "add"
+    if alt:
+        return "subtract"
+    return "replace"
+
+
+def object_key(o: dict, post: dict) -> str:
+    return json.dumps([o, post], sort_keys=True)
+
+
+class ImageRef:
+    def __init__(self, sig: str, image_id: str, width: int, height: int, params: dict, payload: bytes):
+        self.sig = sig
+        self.image_id = image_id
+        self.width = width
+        self.height = height
+        self.params = params
+        self.payload = payload  # kept to re-send after an engine restart
+
+
+class Session:
+    _n = 0
+
+    def __init__(self, kdoc, doc_key: str, image: ImageRef, base, original):
+        Session._n += 1
+        self.name = f"session{Session._n}"
+        self.kdoc = kdoc
+        self.doc_key = doc_key
+        self.image = image
+        self.base = base  # selection the objects are combined with (None = empty)
+        self.original = original  # selection before the session (for Esc)
+        self.doc = SelectionDocument()
+        self.masks: dict = {}  # object id -> (key, Selection | None, result)
+        self.requested: dict = {}  # object id -> key in flight
+        self.applied = None  # composition last written to Krita
+        self.applied_bounds = None
+        self.last_edit = None
+
+
+class MagicWandTool(QObject):
+    activeChanged = pyqtSignal(bool)
+    sessionChanged = pyqtSignal()
+    statusChanged = pyqtSignal(str, str)  # state, text
+
+    def __init__(self, config: Config | None = None, client: EngineClient | None = None, krita=None):
+        super().__init__()
+        self.config = config or Config()
+        self.client = client or EngineClient(self.config, self)
+        self._krita = krita
+        self.active = False
+        self.window = None
+        self.view = None
+        self.canvas = None
+        self.overlay = None
+        self.session: Session | None = None
+        self.image: ImageRef | None = None
+        self._sent_images: set = set()
+        self._press = None
+        self._hover = None
+        self._hover_want = None
+        self._hover_sent_wpos = None
+        self._hover_mods_op = "replace"
+        self._mouse_wpos = None
+        self._held_keys: set = set()
+        self._tablet_until = 0.0
+        self._message = ("", "", 0.0)
+        self._switching_tool = False
+        self._hooked_actions: set = set()
+        self._hooked_windows: set = set()
+        self._last_xform = None
+
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.timeout.connect(self._send_hover)
+        self._tick = QTimer(self)
+        self._tick.setInterval(60)
+        self._tick.timeout.connect(self._on_tick)
+
+        self.client.stateChanged.connect(self._on_engine_state)
+        self.client.busyChanged.connect(lambda _b: self._update_overlay())
+
+    # ------------------------------------------------------------------
+    # activation
+    # ------------------------------------------------------------------
+
+    @property
+    def krita(self):
+        return self._krita or kg.krita_instance()
+
+    def set_active(self, on: bool) -> None:
+        on = bool(on)
+        if on == self.active:
+            return
+        if on:
+            self._activate()
+        else:
+            self._deactivate()
+        self.activeChanged.emit(self.active)
+
+    def toggle(self) -> None:
+        self.set_active(not self.active)
+
+    def _activate(self) -> None:
+        self.active = True
+        self._held_keys.clear()
+        app = QtWidgets.QApplication.instance()
+        app.installEventFilter(self)
+        self._hook_tool_actions()
+        self._hook_window()
+        self._attach()
+        if self.config.get("switch_tool"):
+            self._switch_to_wand_tool()
+        self._tick.start()
+        self.client.ensure_started()
+        # capture the image now so that the embedding is ready for the first click
+        QTimer.singleShot(0, self._prefetch)
+
+    def _deactivate(self) -> None:
+        self.active = False
+        self._end_session()
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        self._tick.stop()
+        self._hover_timer.stop()
+        self._press = None
+        self._hover = None
+        self._detach()
+
+    def shutdown(self) -> None:
+        self.set_active(False)
+        self.client.shutdown()
+
+    def _switch_to_wand_tool(self) -> None:
+        try:
+            act = self.krita.action(kg.WAND_TOOL_ID)
+        except Exception:
+            act = None
+        if act is None:
+            return
+        self._switching_tool = True
+        try:
+            act.trigger()
+        finally:
+            self._switching_tool = False
+
+    def _hook_tool_actions(self) -> None:
+        """Turn the tool off when the user picks another Krita tool."""
+        try:
+            actions = self.krita.actions()
+        except Exception:
+            return
+        for a in actions:
+            try:
+                name = a.objectName()
+            except Exception:
+                continue
+            if not kg.looks_like_tool_action(name):
+                continue
+            key = (name, id(a))
+            if key in self._hooked_actions:
+                continue
+            self._hooked_actions.add(key)
+            a.triggered.connect(self._on_tool_action)
+
+    def _on_tool_action(self, *_args) -> None:
+        if self._switching_tool or not self.active:
+            return
+        QTimer.singleShot(0, lambda: self.set_active(False))
+
+    def _hook_window(self) -> None:
+        try:
+            win = self.krita.activeWindow()
+        except Exception:
+            win = None
+        if win is None:
+            return
+        qwin = win.qwindow()
+        if id(qwin) in self._hooked_windows:
+            return
+        self._hooked_windows.add(id(qwin))
+        try:
+            win.activeViewChanged.connect(self._on_view_changed)
+        except Exception:
+            pass
+
+    def _on_view_changed(self, *_args) -> None:
+        if not self.active:
+            return
+        self._end_session()
+        self._hover = None
+        QTimer.singleShot(0, self._attach)
+
+    def _attach(self) -> None:
+        self._detach()
+        try:
+            win = self.krita.activeWindow()
+            view = win.activeView() if win else None
+            doc = view.document() if view else None
+        except Exception:
+            win = view = doc = None
+        if view is None or doc is None:
+            return
+        canvas = kg.find_canvas_widget(win)
+        if canvas is None:
+            log.warning("canvas widget not found")
+            return
+        self.window, self.view, self.canvas = win, view, canvas
+        self.overlay = Overlay(self, canvas)
+        self._last_xform = None
+
+    def _detach(self) -> None:
+        if self.overlay is not None:
+            try:
+                self.overlay.hide()
+                self.overlay.deleteLater()
+            except RuntimeError:
+                pass
+        self.overlay = None
+        self.canvas = None
+        self.view = None
+
+    def _doc(self):
+        try:
+            return self.view.document() if self.view is not None else None
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------------
+    # coordinates
+    # ------------------------------------------------------------------
+
+    def image_to_widget(self):
+        if self.view is None:
+            return None
+        try:
+            return kg.image_to_widget_transform(self.view)
+        except Exception as exc:  # Krita < 5.2 has no flakeTo*Transform
+            self._flash(f"Krita 5.2+: {exc}", "error")
+            return None
+
+    def widget_to_image(self, wpos: QPointF):
+        xf = self.image_to_widget()
+        if xf is None:
+            return None
+        inv = xf.inverted()
+        inv = inv[0] if isinstance(inv, tuple) else inv
+        return inv.map(QPointF(wpos))
+
+    def _inside_image(self, ipt) -> bool:
+        doc = self._doc()
+        if doc is None or ipt is None:
+            return False
+        return 0 <= ipt.x() < doc.width() and 0 <= ipt.y() < doc.height()
+
+    # ------------------------------------------------------------------
+    # event filter
+    # ------------------------------------------------------------------
+
+    def eventFilter(self, obj, ev):  # noqa: N802 (Qt API)
+        try:
+            t = ev.type()
+            if t not in WATCHED or not self.active:
+                return False
+            return self._filter(obj, ev, t)
+        except Exception:
+            log.exception("SAM3 magic wand event handling failed")
+            return False
+
+    def _on_canvas(self, obj) -> bool:
+        if not isinstance(obj, QtWidgets.QWidget):
+            return False
+        c = self.canvas
+        if c is not None:
+            try:
+                if obj is c or c.isAncestorOf(obj):
+                    return True
+            except RuntimeError:  # the canvas was deleted
+                self.canvas = None
+        if kg.is_canvas_widget(obj):
+            # a canvas we are not attached to (view switched under us)
+            self._end_session()
+            self._attach()
+            return self.canvas is obj
+        return False
+
+    def _filter(self, obj, ev, t) -> bool:
+        if t in KEY_EVENTS:
+            if not self._on_canvas(obj):
+                return False
+            return self._key(ev, t)
+        if t in MOUSE_EVENTS or t in TABLET_EVENTS:
+            if not self._on_canvas(obj):
+                if t == ET.MouseButtonPress and isinstance(obj, QtWidgets.QWidget) and self._is_toolbox(obj):
+                    QTimer.singleShot(0, lambda: self.set_active(False))
+                return False
+            wpos = event_pos(ev)
+            if obj is not self.canvas:
+                wpos = QPointF(obj.mapTo(self.canvas, wpos.toPoint()))
+            if t in TABLET_EVENTS:
+                return self._tablet(ev, t, wpos)
+            if time.monotonic() < self._tablet_until or is_synthesized_mouse(ev) and self._press is not None:
+                # mouse events made up from the pen we already handled
+                return t != ET.MouseMove
+            return self._mouse(ev, t, wpos)
+        if t == ET.Resize and obj is self.canvas and self.overlay is not None:
+            self.overlay.follow_canvas()
+        elif t == ET.Leave and obj is self.canvas:
+            self._clear_hover()
+        elif t in (ET.FocusIn, ET.FocusOut) and obj is self.canvas:
+            self._held_keys.clear()  # a key released elsewhere must not stay "held"
+        elif t == ET.Wheel and self._on_canvas(obj):
+            QTimer.singleShot(0, self._update_overlay)
+        return False
+
+    @staticmethod
+    def _is_toolbox(w) -> bool:
+        for _depth in range(8):
+            if w is None:
+                return False
+            if w.objectName() == "ToolBox" or kg.class_name(w) in ("KoToolBoxButton", "KoToolBox", "KoToolBoxDocker"):
+                return True
+            w = w.parentWidget()
+        return False
+
+    # -- mouse ----------------------------------------------------------------
+
+    def _mouse(self, ev, t, wpos) -> bool:
+        if t in (ET.MouseButtonPress, ET.MouseButtonDblClick):
+            btn = ev.button()
+            if btn not in (B.LeftButton, B.RightButton) or self._held_keys:
+                return False  # middle button, Space+drag, R+drag ...: Krita navigates
+            return self._press_at(wpos, btn, _mods(ev))
+        if t == ET.MouseMove:
+            self._mouse_wpos = wpos
+            if self._press is not None:
+                self._drag_to(wpos)
+                return True
+            self._hover_at(wpos, _mods(ev))
+            return False
+        if t == ET.MouseButtonRelease:
+            if self._press is None or ev.button() != self._press["button"]:
+                return self._press is not None
+            self._release_at(wpos)
+            return True
+        return False
+
+    def _tablet(self, ev, t, wpos) -> bool:
+        self._tablet_until = time.monotonic() + 0.4
+        ev.accept()
+        if t == ET.TabletPress:
+            btn = ev.button()
+            if btn not in (B.LeftButton, B.RightButton) or self._held_keys:
+                return False  # side button mapped to pan, Space held...: Krita navigates
+            return self._press_at(wpos, btn, _mods(ev))
+        if t == ET.TabletMove:
+            self._mouse_wpos = wpos
+            if self._press is not None:
+                self._drag_to(wpos)
+                return True
+            self._hover_at(wpos, _mods(ev))
+            return False
+        if t == ET.TabletRelease:
+            if self._press is None:
+                return False
+            self._release_at(wpos)
+            return True
+        return False
+
+    def _press_at(self, wpos, button, mods) -> bool:
+        if self._doc() is None:
+            return False
+        if self.canvas is not None and not self.canvas.hasFocus():
+            self.canvas.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._press = {"wpos": QPointF(wpos), "button": button, "mods": mods, "drag": False, "cur": QPointF(wpos)}
+        self._clear_hover(keep_timer=False)
+        self._update_overlay()
+        return True
+
+    def _drag_to(self, wpos) -> None:
+        p = self._press
+        p["cur"] = QPointF(wpos)
+        if not p["drag"] and distance(wpos, p["wpos"]) >= DRAG_THRESHOLD and p["button"] == B.LeftButton:
+            p["drag"] = True
+        if p["drag"]:
+            self._update_overlay()
+
+    def _release_at(self, wpos) -> None:
+        p, self._press = self._press, None
+        a = self.widget_to_image(p["wpos"])
+        if a is None:
+            return
+        shift, alt, ctrl = p["mods"]
+        if p["drag"]:
+            b = self.widget_to_image(wpos)
+            box = self._clip_box([a.x(), a.y(), b.x(), b.y()])
+            if box is not None:
+                self.box_select(box, shift, alt, ctrl)
+        elif self._inside_image(a):
+            self.click(a.x(), a.y(), p["button"] == B.RightButton, shift, alt, ctrl)
+        self._update_overlay()
+
+    def _clip_box(self, box):
+        doc = self._doc()
+        if doc is None:
+            return None
+        x0, x1 = sorted((box[0], box[2]))
+        y0, y1 = sorted((box[1], box[3]))
+        x0, y0 = max(0.0, x0), max(0.0, y0)
+        x1, y1 = min(float(doc.width()), x1), min(float(doc.height()), y1)
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return None
+        return [x0, y0, x1, y1]
+
+    # -- keys -----------------------------------------------------------------
+
+    def _key(self, ev, t) -> bool:
+        key = ev.key()
+        if t == ET.KeyRelease:
+            if not ev.isAutoRepeat():
+                self._held_keys.discard(key)
+            if key in MODIFIER_KEYS:
+                self._refresh_hover_colour(ev)
+            return False
+        shift, _alt, ctrl = _mods(ev)
+        if t == ET.KeyPress and key in MODIFIER_KEYS:
+            self._refresh_hover_colour(ev)
+            return False
+        action = self._key_action(key, shift, ctrl)
+        if action is None:
+            if t == ET.KeyPress and not ev.isAutoRepeat() and key not in MODIFIER_KEYS and not ctrl:
+                self._held_keys.add(key)  # Space, R, ... held: canvas navigation
+            if t == ET.ShortcutOverride and ctrl and key not in NAV_CTRL_KEYS and key not in MODIFIER_KEYS:
+                # another shortcut may change the selection (deselect, invert...):
+                # what we did so far stays, the next click starts afresh
+                self._end_session()
+            return False
+        if t == ET.ShortcutOverride:
+            ev.accept()  # keep the key from Krita's shortcuts
+            return True
+        action()
+        return True
+
+    def _key_action(self, key, shift, ctrl):
+        s = self.session
+        if s is None:
+            return None
+        if key in (K.Key_Return, K.Key_Enter):
+            return self.finish
+        if key == K.Key_Escape:
+            return self.cancel
+        if key == K.Key_Backspace and not ctrl:
+            return self.remove_last_prompt
+        if ctrl and key == K.Key_Z:
+            if shift and s.doc.can_redo():
+                return self.redo
+            if not shift and s.doc.can_undo():
+                return self.undo
+        if ctrl and key == K.Key_Y and s.doc.can_redo():
+            return self.redo
+        if not ctrl and key in (K.Key_BracketLeft, K.Key_BracketRight) and s.doc.active is not None:
+            step = 0.1 if key == K.Key_BracketRight else -0.1
+            return functools.partial(self.nudge_sensitivity, step)
+        return None
+
+    # ------------------------------------------------------------------
+    # actions (also used by the docker)
+    # ------------------------------------------------------------------
+
+    def click(self, x, y, right=False, shift=False, alt=False, ctrl=False) -> None:
+        """A click at image pixel (x, y)."""
+        self._check_session()
+        similar = self.config.get("mode") == "similar"
+        if right or ctrl:
+            label = 0 if right else 1
+            s = self.session
+            o = s.doc.active if s is not None else None
+            if o is not None:
+                if o["type"] == "points":
+                    s.doc.add_point(x, y, label)
+                else:
+                    s.doc.add_seed(x, y, label)
+                s.last_edit = None
+                self._after_edit()
+                return
+            op = "add" if label else "subtract"  # nothing to refine yet
+        else:
+            op = op_for(shift, alt)
+        self._new_object(op, point=(x, y), similar=similar)
+
+    def box_select(self, box, shift=False, alt=False, ctrl=False) -> None:
+        self._check_session()
+        similar = self.config.get("mode") == "similar"
+        s = self.session
+        if ctrl and s is not None and s.doc.active is not None:
+            if s.doc.active["type"] == "points":
+                s.doc.set_box(box)
+            else:
+                s.doc.add_exemplar(box, 1)
+            self._after_edit()
+            return
+        self._new_object(op_for(shift, alt), box=box, similar=similar)
+
+    def select_by_text(self, text: str, op: str = "replace") -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        self._check_session()
+        self._new_object(op, text=text)
+
+    def finish(self) -> None:
+        self._end_session()
+
+    def cancel(self) -> None:
+        self._end_session(cancel=True)
+
+    def undo(self) -> None:
+        if self.session and self.session.doc.undo():
+            self._after_edit()
+
+    def redo(self) -> None:
+        if self.session and self.session.doc.redo():
+            self._after_edit()
+
+    def remove_last_prompt(self) -> None:
+        if self.session and self.session.doc.remove_last_prompt():
+            self._after_edit()
+
+    def delete_object(self, oid: int) -> None:
+        if self.session:
+            self.session.doc.delete(oid)
+            self._after_edit()
+
+    def set_active_object(self, oid: int) -> None:
+        if self.session:
+            self.session.doc.set_active(oid)
+            self.sessionChanged.emit()
+            self._update_overlay()
+
+    def active_sensitivity(self) -> float:
+        s = self.session
+        o = s.doc.active if s else None
+        if o is not None and o["type"] == "points":
+            return float(o.get("sensitivity", 0.0))
+        return float(self.config.get("sensitivity"))
+
+    def set_sensitivity(self, value: float, record: bool = True) -> None:
+        """Sensitivity of the current object (and the default for new ones)."""
+        value = max(-1.0, min(1.0, float(value)))
+        self.config.set("sensitivity", value)
+        s = self.session
+        o = s.doc.active if s else None
+        if o is not None and o["type"] == "points":
+            # a run of changes to one object is one undo step
+            rec = record and s.last_edit != ("sens", o["id"])
+            s.doc.set_field(o["id"], "sensitivity", value, record=rec)
+            s.last_edit = ("sens", o["id"])
+            self._after_edit(keep_last_edit=True)
+        self._refresh_hover_request()
+
+    def nudge_sensitivity(self, step: float) -> None:
+        s = self.session
+        o = s.doc.active if s else None
+        if o is not None and o["type"] == "concept":
+            v = max(0.0, min(1.0, float(o.get("min_score", 0.5)) - step * 0.5))
+            rec = s.last_edit != ("score", o["id"])
+            s.doc.set_field(o["id"], "min_score", round(v, 3), record=rec)
+            s.last_edit = ("score", o["id"])
+            self._after_edit(keep_last_edit=True)
+            return
+        self.set_sensitivity(round(self.active_sensitivity() + step, 3))
+        self._flash(f"{_('Sensitivity')}: {self.active_sensitivity():+.1f}", "info", 1.2)
+
+    def set_min_score(self, value: float) -> None:
+        self.config.set("min_score", float(value))
+        s = self.session
+        o = s.doc.active if s else None
+        if o is not None and o["type"] == "concept":
+            rec = s.last_edit != ("score", o["id"])
+            s.doc.set_field(o["id"], "min_score", float(value), record=rec)
+            s.last_edit = ("score", o["id"])
+            self._after_edit(keep_last_edit=True)
+
+    def settings_changed(self) -> None:
+        """Refinement settings changed: recompute the session's objects."""
+        self._hover = None
+        if self.session is not None:
+            self._request_masks()
+        self._update_overlay()
+
+    def restart_engine(self) -> None:
+        self._end_session()
+        self._sent_images.clear()
+        self.client.start()
+        if self.active:
+            QTimer.singleShot(0, self._prefetch)
+
+    # ------------------------------------------------------------------
+    # session
+    # ------------------------------------------------------------------
+
+    def _check_session(self) -> None:
+        """End the session if the document, image or selection changed
+        behind our back (another tool, a shortcut, painting...)."""
+        s = self.session
+        if s is None:
+            return
+        doc = self._doc()
+        if doc is None or kg.doc_key(doc) != s.doc_key:
+            self._end_session()
+            return
+        img = self._sync_image()
+        if img is None or img.image_id != s.image.image_id:
+            self._end_session()
+            return
+        if s.applied is not None and kg.selection_bounds(doc.selection()) != s.applied_bounds:
+            self._end_session()
+
+    def _new_object(self, op: str, point=None, box=None, text=None, similar=False) -> None:
+        replace = op == "replace"
+        if replace or self.session is None:
+            self._end_session()
+            if not self._start_session(replace):
+                return
+        sop = "add" if replace else op
+        d = self.session.doc
+        if text is not None:
+            d.new_concept_object(sop, text=text, min_score=self.config.get("min_score"))
+        elif similar:
+            d.new_concept_object(sop, box=box, seed=point if box is None else None, min_score=self.config.get("min_score"))
+        else:
+            d.new_points_object(sop, point, 1, box, sensitivity=self.config.get("sensitivity"))
+        self.session.last_edit = None
+        self._after_edit()
+
+    def _start_session(self, replace: bool) -> bool:
+        doc = self._doc()
+        if doc is None:
+            self._flash(_("Open a document first"), "error")
+            return False
+        img = self._sync_image()
+        if img is None:
+            return False
+        cur = doc.selection()
+        original = cur.duplicate() if cur is not None else None
+        base = None if replace or original is None else original.duplicate()
+        self.session = Session(doc, kg.doc_key(doc), img, base, original)
+        return True
+
+    def _end_session(self, cancel: bool = False) -> None:
+        s, self.session = self.session, None
+        if s is None:
+            return
+        for oid in list(s.requested):
+            self.client.cancel(("mask", s.name, oid))
+        if cancel and s.applied is not None:
+            try:
+                s.kdoc.setSelection(s.original.duplicate() if s.original is not None else None)
+            except Exception as exc:
+                log.warning("restoring the selection failed: %s", exc)
+        self.sessionChanged.emit()
+        self._update_overlay()
+
+    def _after_edit(self, keep_last_edit: bool = False) -> None:
+        if self.session is not None and not keep_last_edit:
+            self.session.last_edit = None
+        self._request_masks()
+        self.sessionChanged.emit()
+        self._update_overlay()
+
+    def _request_masks(self) -> None:
+        s = self.session
+        if s is None:
+            return
+        objs = s.doc.to_objects()
+        live = [o["id"] for o in objs]
+        post = self.config.post_params()
+        self._ensure_image_sent(s.image)
+        for o in objs:
+            key = object_key(o, post)
+            cur = s.masks.get(o["id"])
+            if (cur is not None and cur[0] == key) or s.requested.get(o["id"]) == key:
+                continue
+            s.requested[o["id"]] = key
+            params = {
+                "image_id": s.image.image_id,
+                "doc": s.name,
+                "object": o,
+                "live_ids": live,
+                "post": post,
+                "output": {"mode": "full"},
+            }
+            self.client.submit(
+                "object_mask",
+                params,
+                callback=functools.partial(self._on_mask, s, o["id"], key),
+                slot=("mask", s.name, o["id"]),
+                priority=P_MASK,
+            )
+        self._maybe_apply()
+
+    def _on_mask(self, s: Session, oid: int, key: str, ok, result, payload, error) -> None:
+        if s is not self.session or s.requested.get(oid) != key:
+            return  # superseded
+        del s.requested[oid]
+        if not ok:
+            if (result or {}).get("code") == 404:  # the engine dropped the image: send it again
+                self._sent_images.discard(s.image.image_id)
+                self._request_masks()
+                return
+            self._flash(error or _("Engine error"), "error", 6.0)
+            self.sessionChanged.emit()
+            return
+        sel = None
+        if not result.get("empty"):
+            sel = kg.make_selection(payload[: result["width"] * result["height"]], result["x"], result["y"], result["width"], result["height"])
+        elif (result.get("info") or {}).get("type") == "concept":
+            self._flash(_("Nothing found"), "info", 2.0)
+        s.masks[oid] = (key, sel, result)
+        self._maybe_apply()
+        self.sessionChanged.emit()
+
+    def _maybe_apply(self) -> None:
+        s = self.session
+        if s is None:
+            return
+        post = self.config.post_params()
+        objs = s.doc.to_objects()
+        comp = []
+        for o in objs:
+            m = s.masks.get(o["id"])
+            if m is None or m[0] != object_key(o, post):
+                return  # wait for the rest
+            comp.append((o["id"], o["op"], m[0]))
+        comp = tuple(comp)
+        if comp == s.applied:
+            return
+        if s.applied is None and not comp:
+            return  # nothing done yet
+        final = s.base.duplicate() if s.base is not None else kg.empty_selection()
+        for o in objs:
+            sel = s.masks[o["id"]][1]
+            op = o["op"]
+            if op == "add" and sel is not None:
+                final.add(sel)
+            elif op == "subtract" and sel is not None:
+                final.subtract(sel)
+            elif op == "intersect":
+                if sel is None:
+                    final = kg.empty_selection()
+                else:
+                    final.intersect(sel)
+        try:
+            if kg.is_empty_selection(final):
+                s.kdoc.setSelection(None)
+            else:
+                s.kdoc.setSelection(final)
+            s.applied = comp
+            s.applied_bounds = kg.selection_bounds(s.kdoc.selection())
+        except Exception as exc:
+            log.exception("setting the selection failed")
+            self._flash(str(exc), "error")
+
+    # ------------------------------------------------------------------
+    # image
+    # ------------------------------------------------------------------
+
+    def _sync_image(self) -> ImageRef | None:
+        """Make sure the engine has the current pixels; returns the image."""
+        doc = self._doc()
+        if doc is None:
+            return None
+        merged = self.config.get("sample") != "layer"
+        sig = kg.image_signature(doc, merged)
+        if self.image is not None and self.image.sig == sig:
+            self._ensure_image_sent(self.image)
+            return self.image
+        try:
+            params, payload = kg.capture_image(doc, merged, int(self.config.get("max_side")))
+        except Exception as exc:
+            log.exception("capturing the image failed")
+            self._flash(str(exc), "error")
+            return None
+        import zlib
+
+        image_id = f"{sig}:{params['width']}x{params['height']}:{zlib.crc32(payload):08x}"
+        ref = ImageRef(sig, image_id, int(doc.width()), int(doc.height()), params, payload)
+        self.image = ref
+        self._hover = None
+        self._ensure_image_sent(ref)
+        return ref
+
+    def _ensure_image_sent(self, ref: ImageRef) -> None:
+        if ref.image_id in self._sent_images:
+            return
+        self._sent_images.add(ref.image_id)
+        params = dict(ref.params)
+        params["image_id"] = ref.image_id
+
+        def done(ok, result, payload, error):
+            if not ok:
+                self._sent_images.discard(ref.image_id)
+                self._flash(error or _("Engine error"), "error", 6.0)
+
+        self.client.submit("add_image", params, ref.payload, callback=done, slot=("image", ref.image_id), priority=P_IMAGE)
+        self.client.submit("prepare", {"image_id": ref.image_id}, slot=("prepare",), priority=P_IMAGE)
+
+    def _prefetch(self) -> None:
+        if self.active and self._doc() is not None:
+            self._sync_image()
+
+    # ------------------------------------------------------------------
+    # hover preview
+    # ------------------------------------------------------------------
+
+    def _hover_op(self, mods) -> str:
+        shift, alt, ctrl = mods
+        if ctrl:
+            return "refine+"
+        return op_for(shift, alt)
+
+    def _hover_at(self, wpos, mods) -> None:
+        if not self.config.get("hover") or self.client.state != READY:
+            return
+        ipt = self.widget_to_image(wpos)
+        if not self._inside_image(ipt):
+            self._clear_hover()
+            return
+        self._hover_mods_op = self._hover_op(mods)
+        if self._hover is not None and self._hover["op"] != self._hover_mods_op:
+            self._hover["op"] = self._hover_mods_op
+            self._update_overlay()
+        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < 3.0:
+            return
+        self._hover_want = (ipt, QPointF(wpos))
+        self._hover_timer.start(HOVER_DELAY_MS)
+
+    def _refresh_hover_request(self) -> None:
+        if self._hover_want is not None or self._hover is not None:
+            self._hover_sent_wpos = None
+            if self._mouse_wpos is not None:
+                self._hover_want = (self.widget_to_image(self._mouse_wpos), QPointF(self._mouse_wpos))
+                self._hover_timer.start(HOVER_DELAY_MS)
+
+    def _send_hover(self) -> None:
+        want, self._hover_want = self._hover_want, None
+        if want is None or not self.active or self._press is not None or self.client.state != READY:
+            return
+        ipt, wpos = want
+        if ipt is None:
+            return
+        img = self.image or self._sync_image()
+        if img is None:
+            return
+        self._ensure_image_sent(img)
+        self._hover_sent_wpos = wpos
+        sens = float(self.config.get("sensitivity"))
+        params = {
+            "image_id": img.image_id,
+            "doc": "hover",
+            "object": {"id": 1, "type": "points", "points": [[ipt.x(), ipt.y(), 1]], "threshold": -sens * SENSITIVITY_SCALE},
+            "post": {"antialias": False},
+            "output": {"mode": "preview", "max_side": HOVER_MAX_SIDE, "edge": True},
+            "ephemeral": True,
+        }
+        self.client.submit("object_mask", params, callback=functools.partial(self._on_hover, img.image_id), slot="hover", priority=P_HOVER)
+
+    def _on_hover(self, image_id, ok, result, payload, error) -> None:
+        if not ok or not self.active or self.image is None or image_id != self.image.image_id:
+            return
+        if result.get("empty"):
+            self._hover = None
+            self._update_overlay()
+            return
+        w, h, sc = result["width"], result["height"], result["scale"]
+        alpha = kg.alpha_qimage(payload, w, h)
+        edge = kg.alpha_qimage(payload, w, h, offset=w * h) if result.get("edge") else None
+        op = self._hover_mods_op
+        self._hover = {
+            "x": result["x"] / sc,
+            "y": result["y"] / sc,
+            "w": w / sc,
+            "h": h / sc,
+            "alpha": alpha,
+            "edge_alpha": edge,
+            "op": op,
+            "rendered_op": None,
+        }
+        self._update_overlay()
+
+    def _refresh_hover_colour(self, ev) -> None:
+        # on a modifier key event, modifiers() is the state *before* the key
+        mods = list(_mods(ev))
+        idx = {K.Key_Shift: 0, K.Key_Alt: 1, K.Key_Control: 2}.get(ev.key())
+        if idx is not None:
+            mods[idx] = ev.type() == ET.KeyPress
+        self._hover_mods_op = self._hover_op(tuple(mods))
+        if self._hover is not None:
+            self._hover["op"] = self._hover_mods_op
+            self._update_overlay()
+
+    def _clear_hover(self, keep_timer: bool = False) -> None:
+        if not keep_timer:
+            self._hover_timer.stop()
+            self._hover_want = None
+        self._hover_sent_wpos = None
+        if self._hover is not None:
+            self._hover = None
+            self._update_overlay()
+
+    def hover_view(self):
+        """Hover preview for the overlay (images coloured for the current op)."""
+        h = self._hover
+        if h is None or self._press is not None:
+            return None
+        if h["rendered_op"] != h["op"]:
+            col = OP_COLOURS.get(h["op"], QColor(30, 150, 255))
+            h["fill"] = tinted(h["alpha"], col, 0.28)
+            h["edge"] = tinted(h["edge_alpha"], col.lighter(130), 0.95) if h["edge_alpha"] is not None else None
+            h["rendered_op"] = h["op"]
+        return h
+
+    def drag_view(self):
+        p = self._press
+        if p is None or not p["drag"]:
+            return None
+        a = self.widget_to_image(p["wpos"])
+        b = self.widget_to_image(p["cur"])
+        if a is None or b is None:
+            return None
+        shift, alt, ctrl = p["mods"]
+        return {"box": [a.x(), a.y(), b.x(), b.y()], "op": "refine+" if ctrl else op_for(shift, alt)}
+
+    # ------------------------------------------------------------------
+    # status
+    # ------------------------------------------------------------------
+
+    def _flash(self, text: str, kind: str = "info", seconds: float = 4.0) -> None:
+        self._message = (text, kind, time.monotonic() + seconds)
+        self.statusChanged.emit(kind, text)
+        self._update_overlay()
+
+    def bubble(self):
+        """(text, kind, position) of the status bubble next to the cursor."""
+        pos = self._mouse_wpos
+        st = self.client.state
+        if st in (STARTING, LOADING):
+            return f"{_('Loading SAM 3.1…')} {self.client.loading_seconds():.0f}s", "busy", pos
+        if st == ERROR:
+            return f"{_('Engine error')}: {self.client.detail}"[:300], "error", pos
+        text, kind, until = self._message
+        if text and time.monotonic() < until:
+            return text, kind, pos
+        if self.client.busy() and (self.session is not None and self.session.requested):
+            return _("Segmenting…"), "busy", pos
+        return "", "", pos
+
+    def status_text(self) -> tuple[str, str]:
+        st = self.client.state
+        if st == STOPPED:
+            return st, _("Engine stopped")
+        if st == STARTING:
+            return st, _("Starting engine…")
+        if st == LOADING:
+            return st, f"{_('Loading SAM 3.1…')} {self.client.loading_seconds():.0f}s"
+        if st == READY:
+            return st, f"{_('Ready')} · {self.client.detail}"
+        return st, f"{_('Engine error')}: {self.client.detail}"
+
+    def _on_engine_state(self, state, detail) -> None:
+        if state == STARTING:
+            self._sent_images.clear()
+        if state == READY and self.active:
+            QTimer.singleShot(0, self._prefetch)
+        st, text = self.status_text()
+        self.statusChanged.emit(st, text)
+        self._update_overlay()
+
+    def _on_tick(self) -> None:
+        """Repaint when Krita moved the view (zoom/pan/rotate) or to animate."""
+        if self.overlay is None:
+            return
+        animating = self.client.state in (STARTING, LOADING) or self.bubble()[1] == "busy"
+        xf = self.image_to_widget()
+        k = kg.transform_key(xf) if xf is not None else None
+        flashing = bool(self._message[0]) and time.monotonic() < self._message[2] + 0.2
+        if k != self._last_xform or animating or flashing:
+            self._last_xform = k
+            self._update_overlay()
+        if self.client.state in (STARTING, LOADING):
+            self.statusChanged.emit(*self.status_text())
+
+    def _update_overlay(self) -> None:
+        if self.overlay is not None:
+            try:
+                self.overlay.follow_canvas()
+                self.overlay.update()
+            except RuntimeError:
+                self.overlay = None
+
+
+_TOOL: MagicWandTool | None = None
+
+
+def get_tool() -> MagicWandTool:
+    global _TOOL
+    if _TOOL is None:
+        _TOOL = MagicWandTool()
+    return _TOOL

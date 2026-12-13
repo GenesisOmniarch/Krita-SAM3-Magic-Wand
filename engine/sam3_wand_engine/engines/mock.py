@@ -1,6 +1,6 @@
 """CPU-only stand-in engine (no model).
 
-Used by the test-suite and for trying the GIMP UI without a GPU. It behaves
+Used by the test-suite and for trying the Krita plug-in without a GPU. It behaves
 like a classic colour-based magic wand: a positive click grows a region of
 similar colour, a negative click removes the region connected to it. A
 concept prompt with a box selects every region similar in colour to the box

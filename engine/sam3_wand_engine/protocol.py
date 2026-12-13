@@ -1,9 +1,8 @@
-"""Wire format shared with the GIMP plug-in (see docs/protocol.md).
+"""Array helpers shared by the service and the worker.
 
-Binary arrays travel inside JSON as ``base64(zlib(raw bytes))``.  Images are
-uploaded as a raw request body (optionally zlib-compressed) with their size
-in headers, and are addressed afterwards by a content hash so that the
-plug-in can skip re-uploading an image the server already has.
+``encode_plane``/``decode_plane`` (base64 inside JSON) are only used by the
+``compose`` API and its tests; the stdio worker sends masks as raw frame
+payloads.  ``decode_image_body`` turns raw 8-bit pixels into RGB.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ API_VERSION = 1
 
 
 def image_id(width: int, height: int, channels: int, data: bytes) -> str:
-    """Content hash used as image id (the plug-in computes the same value)."""
+    """Default content hash used as image id when the client gives none."""
     h = hashlib.sha1()
     h.update(f"{width}x{height}x{channels}:".encode("ascii"))
     h.update(data)

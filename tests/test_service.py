@@ -172,3 +172,107 @@ def test_engine_failure_reported():
     with pytest.raises(RuntimeError):
         s.compose({"image_id": "x"})
     s.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# object_mask (the API used by the Krita plug-in)
+# ---------------------------------------------------------------------------
+
+
+def object_mask(svc, obj, post=None, **kw):
+    req = {"image_id": svc.iid, "doc": "d", "object": obj, "post": post or {"antialias": False}, "output": {"mode": "full"}}
+    req.update(kw)
+    res, payload = svc.object_mask(req)
+    full = np.zeros((res["full_height"], res["full_width"]), np.uint8)
+    if not res["empty"]:
+        a = np.frombuffer(payload[: res["width"] * res["height"]], np.uint8).reshape(res["height"], res["width"])
+        full[res["y"] : res["y"] + res["height"], res["x"] : res["x"] + res["width"]] = a
+    return res, full
+
+
+@pytest.mark.parametrize(
+    "post",
+    [
+        {"antialias": False},
+        {"antialias": True},
+        {"antialias": True, "grow": 5, "feather": 3},
+        {"antialias": False, "grow": -4, "smooth": 2},
+        {"antialias": True, "edge_refine": 3},
+        {"fill_holes": -1, "min_island": 50},
+    ],
+)
+def test_object_mask_crop_matches_full_compose(svc, post):
+    obj = {"id": 1, "type": "points", "points": [[50, 50, 1]], "threshold": 1.5}
+    res, crop_full = object_mask(svc, obj, post)
+    ref = svc.compose({"image_id": svc.iid, "doc": "ref", "objects": [obj], "output": {"mode": "full"}, "post": post})
+    full = decode_plane(ref["selection"])
+    assert not res["empty"]
+    # cropping is an optimisation only: same pixels as rendering the whole image
+    assert np.abs(crop_full.astype(int) - full.astype(int)).max() <= 1
+    assert res["x"] >= 0 and res["x"] + res["width"] <= 200
+
+
+def test_object_mask_payload_is_cropped_and_empty_objects(svc):
+    res, m = object_mask(svc, {"id": 1, "points": [[150, 50, 1]]})
+    assert (res["x"], res["y"], res["width"], res["height"]) == (120, 20, 60, 60)
+    assert res["area"] == 3600 and m[50, 150] == 255 and m[50, 50] == 0
+    res, _ = object_mask(svc, {"id": 2, "type": "concept", "text": "purple", "min_score": 0})
+    assert res["empty"] and res["width"] == 0 and res["info"]["instances"] == []
+    with pytest.raises(RequestError):
+        svc.object_mask({"image_id": svc.iid, "object": {"id": 1}, "output": {"mode": "huge"}})
+    with pytest.raises(RequestError):
+        svc.object_mask({"image_id": svc.iid})
+
+
+def test_object_mask_live_ids_and_ephemeral(svc):
+    e = svc.engine
+    object_mask(svc, {"id": 1, "points": [[50, 50, 1]]})
+    first = [c[1] for c in e.calls if c[0] == "points"][-1]
+    object_mask(svc, {"id": 2, "points": [[150, 50, 1]]}, live_ids=[2])  # object 1 was deleted
+    assert ("remove", first) in e.calls
+    object_mask(svc, {"id": 1, "points": [[50, 50, 1]]}, doc="hover", ephemeral=True)
+    last = [c[1] for c in e.calls if c[0] == "points"][-1]
+    assert ("remove", last) in e.calls
+
+
+def test_similar_seed_points(svc):
+    # click on the big red square -> its bbox becomes the exemplar -> all red squares
+    res, m = object_mask(svc, {"id": 1, "type": "concept", "seed_points": [[50, 50, 1]], "min_score": 0})
+    assert m[50, 50] and m[100, 100] and not m[50, 150]
+    assert len(res["info"]["instances"]) == 2
+    n = len(svc.engine.calls)
+    object_mask(svc, {"id": 1, "type": "concept", "seed_points": [[50, 50, 1]], "min_score": 0})
+    assert len(svc.engine.calls) == n  # seed box and concept cached
+
+
+def test_downscaled_input_keeps_full_resolution_coordinates():
+    engine = MockEngine()
+    s = Service(lambda: engine)
+    s.wait_ready(5)
+    try:
+        big = np.full((240, 400, 3), 128, np.uint8)
+        big[40:160, 40:160] = (220, 40, 40)
+        small = big[::2, ::2].copy()  # what the plug-in sends for max_side=200
+        s.add_image("img", small, full_size=(400, 240))
+        req = {"image_id": "img", "object": {"id": 1, "points": [[100, 100, 1]]}, "post": {"antialias": False}}
+        res, payload = s.object_mask(req)
+        assert (res["full_width"], res["full_height"]) == (400, 240)
+        # the click was mapped to (50, 50) of the small image; the mask is at full size
+        assert abs(res["x"] - 40) <= 2 and abs(res["width"] - 120) <= 4
+        # the engine saw model-space coordinates
+        assert engine.calls[-1][0] == "points"
+        res, _ = s.object_mask({"image_id": "img", "object": {"id": 2, "type": "concept", "text": "red", "min_score": 0}})
+        assert abs(res["bbox"][0] - 40) <= 2 and abs(res["bbox"][2] - 160) <= 2
+        hits = s.hittest({"image_id": "img", "x": 100, "y": 100, "concept": {"text": "red"}})["hits"]
+        assert len(hits) == 1
+    finally:
+        s.shutdown()
+
+
+def test_resize_bilinear_crop_matches_full():
+    from sam3_wand_engine.imaging import resize_bilinear, resize_bilinear_crop
+
+    rng = np.random.default_rng(0)
+    src = rng.normal(size=(17, 23)).astype(np.float32)
+    full = resize_bilinear(src, 61, 89)
+    np.testing.assert_allclose(resize_bilinear_crop(src, 61, 89, 7, 40, 13, 77), full[7:40, 13:77], rtol=1e-6)

@@ -49,6 +49,10 @@ class Engine:
     def close(self, handle: Any) -> None:
         pass
 
+    def prepare(self, handle: Any) -> None:
+        """Optionally compute the image embedding before the first prompt."""
+        pass
+
     def predict_points(
         self,
         handle: Any,

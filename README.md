@@ -1,251 +1,139 @@
-# GIMP SAM3 Magic Wand
+# Krita SAM3 Magic Wand
 
-**SAM 3.1（`sam3.1_multiplex.pt`）で動く、GIMP 3 用の「物体がわかる」マジックワンド**
+**SAM 3.1(`sam3.1_multiplex.pt`)で動く、Krita 用の「物体がわかる」マジックワンド**
 
-標準のファジー選択（マジックワンド）と同じく「クリックするだけ」で選択できますが、
-色の近さではなく **物体そのもの** を選択します。さらに、クリックの追加・除外、矩形、
-テキスト（「person」「sky」など）での一括選択、エッジ補正などで標準ワンドより
-正確・柔軟に選択範囲を作れます。
+Krita の自動選択ツール(マジックワンド)と同じように **キャンバスを直接クリックするだけ** で選択範囲を作れます。
+ただし色の近さではなく **物体そのもの** を選びます。結果は Krita 本来の選択範囲(蟻の行進)になるので、
+塗りつぶし・削除・コピー・Krita の Undo・他の選択ツールとの併用がそのまま使えます。
 
-![ダイアログ](docs/dialog-mock.png)
-<sub>※ テスト用モックエンジン（色ベース）での UI 表示例です。実際には SAM 3.1 が物体単位のマスクを返します。</sub>
+- 別ウィンドウは出しません。操作はすべてキャンバス上、設定は Krita 本体にドッキングする Docker だけ。
+- サーバーは立ち上げません。HTTP もポート待ち受けもありません(下の「仕組み」参照)。
 
 ---
 
 ## 標準マジックワンドとの違い
 
-| | 標準マジックワンド | SAM3 Magic Wand |
+| | Krita 標準のマジックワンド | SAM3 Magic Wand |
 |---|---|---|
-| 選択の基準 | 色の近さ | 物体（意味）単位 — 影・模様・グラデーションでも途切れない |
-| 調整 | しきい値 | **感度**スライダー（マスクのロジットしきい値）＋ 除外クリック |
-| 修正 | やり直し | 正/負のクリックを追加して**その場で補正**、Undo/Redo |
-| 複数物体 | Shift/Ctrl で合成 | Shift=追加 / Ctrl=減算 / Shift+Ctrl=交差（物体ごとに後から編集可） |
-| 矩形 | — | ドラッグで矩形プロンプト（ラフに囲むだけ） |
-| 一括選択 | 色で選択 | **テキストで選択**（例: `person`, `red car`）・**見本の矩形から類似物体をすべて選択** |
-| 仕上げ | 縁を滑らかに / ぼかし | 穴埋め・小島除去・拡大縮小・スムージング・**エッジ補正（ガイデッドフィルタ）**・アンチエイリアス・ぼかし |
-| プレビュー | — | 確定前にライブプレビュー（マーチングアンツ風の輪郭） |
+| 選択の基準 | 色の近さ | 物体(意味)単位 — 影・模様・グラデーション・テクスチャでも途切れない |
+| クリック前の確認 | なし | **ホバープレビュー**: カーソル下で選ばれる物体を事前に色付き表示 |
+| 結果の修正 | やり直すしかない | 右クリックで「ここは除外」、Ctrl+クリックで「ここも含める」。同じ物体をその場で修正 |
+| しきい値の変更 | 変更後にクリックし直し | `[` `]` やスライダーで **クリック後に** 広げる / 狭める(即時反映) |
+| 範囲指定 | なし | ドラッグで矩形指定(矩形内の物体を選択) |
+| まとめて選択 | 「類似色を選択」 | **類似をすべて**: クリックした物体と似た物体を画像中からすべて選択 |
+| 言葉で選択 | なし | Docker に `person`、`sky`、`red car` などと入れると該当する物体をすべて選択 |
+| 仕上げ | 拡張/縮小・ぼかし・アンチエイリアス | 同左 + 穴埋め・小さな島の除去・**エッジ補正**(髪の毛などの輪郭に追従) |
+| 修飾キー | Shift=追加 / Alt=減算 / Shift+Alt=交差 | 同じ |
 
-## 構成
-
-```
- GIMP 3 (Python plug-in, 標準ライブラリのみ)            ローカル推論サーバー (PyTorch + CUDA)
-┌──────────────────────────────────┐   HTTP    ┌─────────────────────────────────────┐
-│ Select ▸ SAM3 ▸ SAM3 Magic Wand… │ ───────▶ │ sam3_wand_server                    │
-│  ・GTK ダイアログ (クリック/矩形/テキスト)│  127.0.0.1 │  ・sam3.1_multiplex.pt (SAM 3.1)      │
-│  ・選択範囲へ適用 (置換/追加/減算/交差) │ ◀─────── │  ・画像埋め込み/ロジットのキャッシュ        │
-└──────────────────────────────────┘   マスク   │  ・合成・仕上げ処理 (numpy/scipy)        │
-                                               └─────────────────────────────────────┘
-```
-
-GIMP 同梱の Python には PyTorch を入れられないため、モデルは別の Python 環境で
-サーバーとして動かします。プラグインは必要なときにサーバーを**自動起動**します。
-同じ画像は一度送ればキャッシュされ、2 回目以降のクリックはモデルのデコーダだけが走るので高速です。
-
-## 動作要件
-
-- **GIMP 3.0 以降**（Windows / Linux / macOS）
-- **NVIDIA GPU（CUDA）** — SAM 3.1 multiplex は CUDA 必須です（VRAM 8 GB 以上推奨）
-- Python 3.12 以上（サーバー用。GIMP の Python とは別）
-- チェックポイント `sam3.1_multiplex.pt`（Hugging Face [`facebook/sam3.1`](https://huggingface.co/facebook/sam3.1)。利用規約への同意が必要）
-
-GPU のない Mac などでは、GPU のある別マシンでサーバーを動かして接続できます（後述）。
-
-## インストール
-
-### 1. チェックポイントを置く
-
-`sam3.1_multiplex.pt` を `models/` に置きます。
-
-```
-GIMP-SAM3-Magic-Wand/
-└── models/
-    └── sam3.1_multiplex.pt
-```
-
-置いていない場合、セットアップスクリプトが Hugging Face からダウンロードを試みます
-（事前に huggingface.co で利用規約に同意し、`hf auth login` が必要）。
-
-### 2. セットアップスクリプトを実行
-
-**Windows**（PowerShell）:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup_server.ps1
-```
-
-**Linux**:
-
-```bash
-scripts/setup_server.sh
-```
-
-スクリプトは次を行います。
-
-1. `.venv` を作成し、CUDA 版 PyTorch・SAM 3（facebookresearch/sam3）・サーバーをインストール
-2. チェックポイントの確認（なければダウンロード）
-3. GIMP のプラグインフォルダへプラグインをコピーし、サーバー自動起動の設定を書き込み
-
-CUDA のバージョンは `TORCH_INDEX`（Linux）/ `-TorchIndex`（Windows）で変更できます
-（既定は `https://download.pytorch.org/whl/cu128`）。
-
-### 3. GIMP を再起動
-
-メニュー **選択範囲 ▸ SAM3 ▸ SAM3 マジックワンド…**（英語 UI では Select ▸ SAM3 ▸ SAM3 Magic Wand…） が追加されます。
-よく使う場合は「編集 ▸ キーボードショートカット」でショートカットを割り当てると便利です。
-
-### 手動インストール
-
-```bash
-# サーバー環境（例）
-python3.12 -m venv .venv
-.venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-.venv/bin/pip install "git+https://github.com/facebookresearch/sam3.git"
-.venv/bin/pip install einops psutil pycocotools scipy pillow "setuptools<81"
-.venv/bin/pip install -e server
-# Windows では追加で: pip install triton-windows
-
-# プラグイン
-python scripts/install_plugin.py --server-python .venv/bin/python --checkpoint models/sam3.1_multiplex.pt
-```
-
-`install_plugin.py --list` で検出された GIMP プロファイルを確認、`--gimp-dir` で指定、`--link` で開発用シンボリックリンク、
-`--uninstall` で削除できます。
-
-## 使い方
-
-### SAM3 マジックワンド（対話ダイアログ）
-
-選択したい物体をクリックするだけです。初回はモデルの読み込みに数十秒かかります（ステータスバーに表示）。
+## 操作方法(ツールがオンのとき)
 
 | 操作 | 動作 |
 |---|---|
-| **クリック** | アクティブなオブジェクトに「含める」点を追加（なければ新規作成） |
-| **右クリック / Alt+クリック** | 「除外する」点を追加（はみ出した部分を削る） |
-| **Shift+クリック** | 新しいオブジェクトを **追加** で作成 |
-| **Ctrl+クリック** | 新しいオブジェクトを **減算** で作成 |
-| **Shift+Ctrl+クリック** | 新しいオブジェクトを **交差** で作成 |
-| **ドラッグ** | 矩形プロンプト（ラフに囲む）。Shift/Ctrl 併用で新規オブジェクト |
-| **N / Esc** | 次のクリックで新しいオブジェクトを開始 |
-| **Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)** | 元に戻す / やり直す |
-| **Backspace** | アクティブなオブジェクトの最後の点を削除 |
-| **Delete** | アクティブなオブジェクトを削除 |
-| **ホイール / + / −**, **0** | ズーム, 全体表示 |
-| **中ボタンドラッグ / Space+ドラッグ** | スクロール |
+| クリック | カーソル下の物体を選択(置換) |
+| Shift+クリック / Alt+クリック / Shift+Alt+クリック | 物体を追加 / 減算 / 交差 |
+| 右クリック | 直前の物体から、クリックした部分を除外 |
+| Ctrl+クリック | 直前の物体に、クリックした部分を含める |
+| ドラッグ | 矩形で物体を選択(修飾キーは同じ) / Ctrl+ドラッグ: 直前の物体の矩形を指定し直す |
+| `[` / `]` | 直前の物体の感度を下げる / 上げる |
+| Backspace | 直前のクリックを取り消す |
+| Ctrl+Z / Ctrl+Shift+Z | 取り消し / やり直し(確定後は Krita 本体の Undo) |
+| Enter | 確定(次のクリックから新しい選択) |
+| Esc | 開始前の選択範囲に戻す |
+| ホイール・中ボタン・Space+ドラッグ など | Krita の通常のキャンバス操作(横取りしません) |
+| ペンタブレット | マウスと同じ(ペン先=クリック。右クリックを割り当てたサイドボタン=右クリック) |
 
-右側のパネル:
+クリックしてから Enter / Esc / 次の普通のクリックまでが 1 つの「セッション」で、その間はクリックした
+物体を何度でも修正できます。選択範囲は結果が出るたびに Krita の選択範囲へ反映され、Krita の Undo
+履歴には標準のマジックワンドと同じく結果ごとに 1 ステップ積まれます。
 
-- **ツール** — 「オブジェクト」（クリック/矩形）と「類似」（見本の矩形）を切り替え。
-  「類似」で物体を矩形で囲むと、**画像内の似た物体をすべて**選択します（SAM 3 の見本プロンプト）。
-  右ドラッグで負の見本。インスタンスをクリックすると個別に ON/OFF。
-- **すべて選択** — テキストを入力して「検索」。`person`, `car`, `sky`, `red apple` など
-  （英語の短い名詞句が最も精度が高いです）。最小スコアのスライダーで検出数を調整できます。
-- **オブジェクト** — 作成したオブジェクトの一覧。演算（追加/減算/交差）は後から変更可能。
-  **感度**: 右へ動かすと範囲が広がり、左で狭まります（標準ワンドのしきい値に相当）。
-- **仕上げ**（すべて元画像のピクセル単位）
-  - 穴を埋める（面積指定 / 0 で全部）、小さな島を除去
-  - 拡大 / 縮小（正確なユークリッド距離）
-  - 滑らかに（輪郭のギザギザを除去）
-  - **エッジ補正**: 画像のエッジに沿ってマスク境界を合わせるガイデッドフィルタ（髪・毛並みなどの柔らかい境界に有効）
-  - アンチエイリアス、ぼかし
-- **GIMP の選択範囲への適用** — 置換 / 追加 / 減算 / 交差、チャンネルとしても保存、結合サンプリング（表示中の全レイヤー）
+ツールのオン/オフは **ツール > スクリプト > SAM3 Magic Wand (on/off)** か Docker のボタンで行います
+(設定 > Krita の設定 > キーボードショートカット でショートカットを割り当てられます)。
+オンにすると Krita 側のアクティブツールは標準のマジックワンドに切り替わり(カーソルもワンド)、
+ツールボックスや他のツールのショートカットで別のツールを選ぶと自動でオフになります。
 
-「適用」は GIMP に反映してダイアログを開いたまま、「OK」は反映して閉じます。適用は 1 回の Undo で取り消せます。
+## 必要なもの
 
-### その他のメニュー（スクリプトからも呼べます）
+- Krita **5.2 以降**(座標変換 API `View.flakeToCanvasTransform()` を使用)。Windows 版の公式インストーラ版で想定。
+- NVIDIA GPU(CUDA 12.6 以上)。SAM 3.1 は CUDA 必須です。
+- Python **3.12 以上**(エンジン用。Krita 同梱の Python とは別に入れます。例: `winget install Python.Python.3.12`)
+- チェックポイント `sam3.1_multiplex.pt`([Hugging Face facebook/sam3.1](https://huggingface.co/facebook/sam3.1) で利用規約に同意して入手)
 
-| メニュー | PDB 名 | 内容 |
-|---|---|---|
-| 説明で選択… | `plug-in-sam3-select-by-description` | テキストに一致する物体をすべて選択 |
-| 選択範囲をオブジェクトに補正 | `plug-in-sam3-refine-selection` | 矩形・楕円・自由選択でラフに囲んだ範囲 → 中の物体を正確に選択 |
-| パスの点から選択 | `plug-in-sam3-select-from-path` | アクティブなパスのアンカーをクリックとして使用（1 本目のストローク = 含める、2 本目以降 = 除外） |
+## インストール(Windows)
 
-いずれも引数 `operation`（replace/add/subtract/intersect）と `sample-merged` を持ちます。
-
-## 設定
-
-設定ファイル（インストーラが作成）:
-
-- Windows: `%APPDATA%\sam3-magic-wand\config.json`
-- Linux: `~/.config/sam3-magic-wand/config.json`
-- macOS: `~/Library/Application Support/sam3-magic-wand/config.json`
-
-```json
-{
-  "server_url": "http://127.0.0.1:7865",
-  "token": "",
-  "server_command": ["C:/sam3/.venv/Scripts/python.exe", "-m", "sam3_wand_server",
-                     "--checkpoint", "C:/sam3/models/sam3.1_multiplex.pt"],
-  "server_cwd": "C:/sam3/server",
-  "startup_timeout": 600,
-  "preview_max_side": 1280
-}
+```powershell
+git clone https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand.git
+cd Krita-SAM3-Magic-Wand
+powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Checkpoint D:\path\to\sam3.1_multiplex.pt
 ```
 
-- `server_command` が空の場合は自動起動しません（自分で `scripts/start_server.*` を実行）。
-- サーバーのログ: 設定フォルダの `server.log`
-- 環境変数 `SAM3_WAND_SERVER`, `SAM3_WAND_TOKEN`, `SAM3_WAND_CONFIG`, `SAM3_WAND_LANG`（`ja`/`en`）で上書きできます。
+`-Checkpoint` の代わりに `-Download` を付けると Hugging Face からダウンロードします(事前に利用規約への同意と
+`hf auth login` が必要)。スクリプトは次を行います。
 
-### サーバーのオプション
+1. `%LOCALAPPDATA%\SAM3MagicWand\venv` に Python 3.12 の venv を作り、PyTorch(CUDA 版、既定 `cu128`)、
+   SAM 3(facebookresearch/sam3)、`triton-windows` などと、このリポジトリの `engine` をインストール
+2. プラグインを `%APPDATA%\krita\pykrita\` にコピー
+3. チェックポイントを `%LOCALAPPDATA%\SAM3MagicWand\models\` に配置
+4. `python -m sam3_wand_engine --check` で GPU・依存関係・チェックポイントを診断
+
+その後 Krita で:
+
+1. **設定 > Krita の設定 > Python プラグインマネージャー** で「SAM3 Magic Wand」を有効にし、Krita を再起動
+2. **設定 > ドッキングパネル > SAM3 マジックワンド** で Docker を表示
+3. Docker の「マジックワンド: オフ」ボタン(またはメニューのアクション)でオン
+
+初回オン時にエンジンが起動し SAM 3.1 を読み込みます(数十秒。キャンバス上に進捗が出ます)。
+モデルは Krita を終了するまで GPU に常駐するので、2 回目以降はすぐ使えます。
+
+GPU が無い環境で UI だけ試すには `setup_windows.ps1 -Mock` でインストールし、Docker の「エンジン」欄で
+「モデル無しのテストエンジン (色ベース)」をオンにします。
+
+Linux では `scripts/setup_linux.sh` を使います(プラグインは `~/.local/share/krita/pykrita/`)。
+
+## Docker(ツールオプション)
+
+- **モード**: オブジェクト / 類似をすべて
+- **感度**: 大きいほど選択が広がる。現在のオブジェクトにも即時反映
+- **ホバーでプレビュー**、**サンプル**(表示中の全レイヤー / アクティブレイヤー)
+- **説明で選択**: 英語の説明(`person`、`dog`、`red car`…)+ 置換/追加/減算/交差、最小スコア
+- **オブジェクト**: セッション中の物体一覧、元に戻す・やり直す・削除・確定・キャンセル
+- **仕上げ**: アンチエイリアス、拡張/縮小、ぼかし、穴を埋める、小さな島を除去、エッジ補正
+- **エンジン**: Python のパス、チェックポイント、モデルに送る画像の最大辺(既定 4096 px。大きい画像は縮小して
+  推論しますが、選択範囲は元の解像度で作ります)、エンジン再起動、ログ表示
+
+## 仕組み
 
 ```
-python -m sam3_wand_server --checkpoint models/sam3.1_multiplex.pt [options]
-  --host 127.0.0.1 --port 7865
-  --max-images 4            メモリに保持する画像数（LRU）
-  --max-objects 64          1 画像あたりのオブジェクト数上限
-  --concept-threshold 0.3   テキスト検索で返す最低スコア
-  --fa3 auto|on|off         FlashAttention 3（インストール済みなら自動で使用）
-  --compile                 torch.compile（起動は遅いがクリックが速くなる）
-  --token SECRET            X-Auth-Token を必須にする（LAN 公開時は必須）
-  --engine mock             モデルなしのテスト用エンジン（色ベース）
+Krita (Python プラグイン sam3_magic_wand: PyQt のみ、numpy 不要)
+ ├─ アプリ全体のイベントフィルタ: キャンバス上のクリック/ドラッグ/キーだけを横取り
+ ├─ キャンバスに重ねた透明オーバーレイ: ホバープレビュー・クリック点・矩形・状態表示
+ ├─ Docker: 設定
+ └─ 子プロセス  python -m sam3_wand_engine --stdio   (venv の Python 3.12 + PyTorch + SAM 3.1)
+      Krita とは stdin/stdout のパイプだけで通信(ソケット・ポートなし)
+      Krita が終了すると stdin が閉じ、自動で終了
 ```
 
-### 別マシンの GPU を使う
-
-GPU マシンで:
-
-```bash
-scripts/start_server.sh --host 0.0.0.0 --token 長いランダム文字列
-```
-
-GIMP 側の `config.json` で `server_url` を `http://GPUマシン:7865`、`token` を同じ値にし、`server_command` を `null` にします。
-画像は圧縮して送られ、同じ画像の再送はしません。
-
-## トラブルシューティング
-
-- **「cannot reach SAM3 server」** — `server_command` を設定するか、`scripts/start_server.*` を手動で起動してください。
-  起動に失敗した場合は `server.log` を確認。
-- **「needs an NVIDIA GPU with CUDA」** — PyTorch が CUDA を認識していません。
-  `.venv` の Python で `python -c "import torch; print(torch.cuda.is_available())"` を確認し、
-  ドライバに合った `--index-url`（cu126 / cu128 など）で PyTorch を入れ直してください。
-- **チェックポイントのダウンロードに失敗** — Hugging Face の `facebook/sam3.1` で利用申請・承認後、`hf auth login`。
-- **Flatpak 版 GIMP** — サンドボックス外のプログラムを起動できないため、サーバーは手動で起動してください。
-- **選択がずれる** — 「結合サンプリング」の ON/OFF とアクティブなレイヤーのオフセットを確認してください
-  （OFF の場合はアクティブなレイヤーの画素で判定し、レイヤー位置に合わせて選択範囲を作ります）。
+- **なぜ子プロセスか**: Krita 同梱の Python には PyTorch/CUDA を読み込めない(ビルド・DLL・GIL の問題)ため、
+  推論は専用の Python で動かします。ただしサーバーではありません。プロセス間通信は親子間の匿名パイプのみで、
+  ネットワーク機能は一切使いません(`tests/test_no_server.py` で検査)。ユーザーが起動・停止を意識する必要も
+  ありません。
+- 選択はオブジェクトごとに推論し、マスクは物体の外接矩形に切り抜いて送るので大きな画像でも軽量です。
+  合成(追加/減算/交差)は Krita の `Selection.add/subtract/intersect` で行います。
+- クリックの度合い(感度)は SAM のマスクロジットのしきい値です。ロジットをキャッシュしているので、
+  感度の変更や Undo/Redo ではモデルを再実行しません。
+- 通信プロトコルは [docs/protocol.md](docs/protocol.md) を参照。
 
 ## 開発
 
 ```bash
-pip install numpy scipy pillow pytest
-python -m pytest tests            # サーバー・クライアント・GIMP スタブ・SAM 3.1 グルーのテスト
-python -m sam3_wand_server --engine mock   # GPU なしで UI を試す（server/ で実行）
+pip install numpy scipy pillow pytest PyQt5
+python -m pytest -q
 ```
 
-- `server/sam3_wand_server/` — 推論サーバー（`engines/sam31.py` が SAM 3.1 multiplex 連携）
-- `plugin/sam3-magic-wand/` — GIMP プラグイン（`sam3wand/ui.py` が GTK ダイアログ、`gimp_host.py` が GIMP 入出力）
-- `docs/protocol.md` — HTTP API 仕様
-
-### SAM 3.1 の使い方について（実装メモ）
-
-- 公式の `build_sam3_multiplex_video_predictor` / `handle_request` API を使い、静止画を 1 フレームの動画として扱います（image-only モード）。
-- クリック/矩形は tracker の点プロンプト（矩形はラベル 2/3 の角点）、テキスト/見本はディテクタのコンセプトプロンプトです。
-  コンセプトプロンプトはセッションをリセットするため、画像ごとに 2 つのセッションを持ちます。
-- 感度スライダーのためにマスクの**ロジット**が必要なので、tracker の `add_new_points` の戻り値を薄いラッパーで取得しています。
-  取得できない場合は公開 API の二値マスクにフォールバックします。
-- 同じプロンプトの結果はキャッシュされ、Undo/Redo やスライダー操作ではモデルを再実行しません。
-  点の追加は SAM の「補正」として、それ以外の変更（Undo・点の削除）は物体を作り直して順序に依存しない結果にしています。
+テストは GPU も Krita も不要です。`tests/fake_krita.py`(libkis と同名の API を持つ代替モジュール)と
+オフスクリーンの Qt で、実際の Qt イベント → イベントフィルタ → 子プロセスのエンジン(色ベースのモック)→
+選択範囲、までを通しで検証します。SAM 3.1 との接着部は偽の `torch` / `sam3` で検証しています。
 
 ## ライセンス
 
-このリポジトリのコードは MIT License です。
-SAM 3 / SAM 3.1 のコードとチェックポイントは Meta の [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE) に従います。
-チェックポイントはこのリポジトリに含まれていません。
+MIT(このリポジトリのコード)。SAM 3 / SAM 3.1 のコードとチェックポイント(`sam3.1_multiplex.pt`)は
+このリポジトリに含まれず、Meta の SAM License に従います。

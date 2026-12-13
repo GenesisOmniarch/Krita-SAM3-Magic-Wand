@@ -1,5 +1,3 @@
-import os
-import sys
 
 
 from sam3_magic_wand.document import SENSITIVITY_SCALE, SelectionDocument  # noqa: E402

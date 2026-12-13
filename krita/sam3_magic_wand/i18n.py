@@ -1,4 +1,9 @@
-"""Minimal translation table (English source strings, Japanese UI)."""
+"""Minimal translation table (English source strings, Japanese UI).
+
+The language follows ``SAM3_WAND_LANG`` if set, otherwise Krita's UI
+language (``Krita.instance().readSetting("", "locale", ...)`` is not reliable
+across versions, so the Qt/OS locale is used).
+"""
 
 from __future__ import annotations
 
@@ -6,75 +11,92 @@ import locale
 import os
 
 _JA = {
+    # actions / docker
     "SAM3 Magic Wand": "SAM3 マジックワンド",
-    "SAM3 Magic Wand…": "SAM3 マジックワンド…",
-    "Select by Description…": "説明で選択…",
-    "Refine Selection to Object": "選択範囲をオブジェクトに補正",
-    "Select from Path Points": "パスの点から選択",
-    "Object-aware magic wand powered by SAM 3.1": "SAM 3.1 によるオブジェクト認識マジックワンド",
-    "Click: add point · Right/Alt-click: exclude · Shift: new (add) · Ctrl: new (subtract) · Drag: box":
-        "クリック: 点を追加 · 右/Alt+クリック: 除外 · Shift: 新規(追加) · Ctrl: 新規(減算) · ドラッグ: 矩形",
-    "Objects": "オブジェクト",
-    "New object": "新規オブジェクト",
-    "Delete": "削除",
-    "Undo": "元に戻す",
-    "Redo": "やり直す",
-    "Clear": "クリア",
-    "Operation": "演算",
+    "SAM3 Magic Wand (on/off)": "SAM3 マジックワンド (オン/オフ)",
+    "Magic wand: ON": "マジックワンド: オン",
+    "Magic wand: OFF": "マジックワンド: オフ",
+    "Mode": "モード",
+    "Object": "オブジェクト",
+    "All similar": "類似をすべて",
+    "Click selects the object under the cursor": "クリックした物体を選択",
+    "Click selects every object similar to the one under the cursor": "クリックした物体と似たものをすべて選択",
+    "Sensitivity": "感度",
+    "Larger = the selection spreads further (applies to the current object at once)":
+        "大きいほど選択が広がる (現在のオブジェクトに即時反映)",
+    "Hover preview": "ホバーでプレビュー",
+    "Show the object under the cursor before clicking": "クリック前にカーソル下の物体を表示",
+    "Sample": "サンプル",
+    "All visible layers": "表示中の全レイヤー",
+    "Active layer": "アクティブレイヤー",
+    "Select by description": "説明で選択",
+    "e.g. person, sky, red car (English)": "例: person, sky, red car (英語)",
+    "Select": "選択",
+    "Replace": "置換",
     "Add": "追加",
     "Subtract": "減算",
     "Intersect": "交差",
-    "Replace": "置換",
-    "Sensitivity": "感度",
     "Min. score": "最小スコア",
-    "Select all": "すべて選択",
-    "Find": "検索",
-    "e.g. person, red car, sky": "例: person, red car, sky",
-    "Tool": "ツール",
-    "Object (click / box)": "オブジェクト (クリック/矩形)",
-    "Similar (exemplar box)": "類似 (見本の矩形)",
-    "Refinement": "仕上げ",
-    "Fill holes": "穴を埋める",
-    "Remove islands": "小さな島を除去",
-    "Grow / shrink": "拡大 / 縮小",
-    "Smooth": "滑らかに",
-    "Antialiasing": "アンチエイリアス",
-    "Edge refine": "エッジ補正",
-    "Feather": "ぼかし",
-    "px": "px",
-    "Apply to GIMP selection": "GIMP の選択範囲への適用",
-    "Also save as channel": "チャンネルとしても保存",
-    "Sample merged": "結合サンプリング",
+    "Objects": "オブジェクト",
+    "Undo": "元に戻す",
+    "Redo": "やり直す",
+    "Delete": "削除",
+    "Finish": "確定",
     "Cancel": "キャンセル",
-    "Apply": "適用",
-    "OK": "OK",
-    "Fit": "全体表示",
-    "Connecting to SAM3 server…": "SAM3 サーバーに接続中…",
-    "starting server…": "サーバーを起動中…",
-    "loading model…": "モデルを読み込み中…",
-    "Uploading image…": "画像を送信中…",
-    "Segmenting…": "セグメント中…",
+    "Refinement": "仕上げ",
+    "Antialiasing": "アンチエイリアス",
+    "Grow / shrink": "拡張 / 縮小",
+    "Feather": "ぼかし",
+    "Fill holes": "穴を埋める",
+    "Remove islands smaller than": "小さな島を除去",
+    "Edge refine": "エッジ補正",
+    "Follow fine edges (hair, fur) of the image": "画像の細かい輪郭 (髪・毛) に合わせる",
+    "Engine": "エンジン",
+    "Python of the SAM 3.1 environment": "SAM 3.1 環境の Python",
+    "(auto)": "(自動)",
+    "Checkpoint (sam3.1_multiplex.pt)": "チェックポイント (sam3.1_multiplex.pt)",
+    "Max. image side sent to the model": "モデルに送る画像の最大辺",
+    "Test engine without a model (colour wand)": "モデル無しのテストエンジン (色ベース)",
+    "Restart engine": "エンジン再起動",
+    "Show log": "ログを表示",
+    "Help": "操作方法",
+    # status
+    "Engine stopped": "エンジン停止中",
+    "Starting engine…": "エンジンを起動中…",
+    "Loading SAM 3.1…": "SAM 3.1 を読み込み中…",
     "Ready": "準備完了",
-    "Applying…": "適用中…",
-    "Nothing selected": "何も選択されていません",
-    "selected": "選択",
-    "Server error": "サーバーエラー",
-    "No text given": "テキストが指定されていません",
-    "The selection is empty": "選択範囲がありません",
-    "The active path has no points": "アクティブなパスに点がありません",
-    "No active path": "アクティブなパスがありません",
-    "Description": "説明",
-    "Objects to select, in English (e.g. 'cat', 'person in red')":
-        "選択するもの (英語推奨。例: 'cat', 'person in red')",
-    "Minimum confidence of an instance": "インスタンスの最小信頼度",
-    "How to combine with the current selection": "現在の選択範囲との合成方法",
-    "Use all visible layers instead of the active layer": "アクティブなレイヤーではなく表示中の全レイヤーを使用",
-    "Selection operation": "選択演算",
-    "Show shortcuts": "ショートカット",
-    "Click an instance to toggle it": "インスタンスをクリックで切り替え",
-    "instances": "インスタンス",
-    "Settings": "設定",
-    "Server URL": "サーバー URL",
+    "Engine error": "エンジンエラー",
+    "Segmenting…": "セグメント中…",
+    "Reading image…": "画像を読み込み中…",
+    "Open a document first": "先にドキュメントを開いてください",
+    "Python for the engine not found. Run scripts/setup_windows.ps1 or set the path under Engine.":
+        "エンジン用の Python が見つかりません。scripts/setup_windows.ps1 を実行するか、「エンジン」欄で Python のパスを設定してください。",
+    "Nothing found": "見つかりませんでした",
+    "objects": "個",
+    "px": "px",
+    "Help text": (
+        "クリック: 物体を選択 (置換)\n"
+        "Shift+クリック: 追加 / Alt+クリック: 減算 / Shift+Alt+クリック: 交差\n"
+        "右クリック: 直前の物体から除外 / Ctrl+クリック: 直前の物体に含める\n"
+        "ドラッグ: 矩形で選択 (修飾キーは同じ) / Ctrl+ドラッグ: 直前の物体の矩形\n"
+        "[ ]: 感度 / Backspace: 直前のクリックを取消\n"
+        "Ctrl+Z / Ctrl+Shift+Z: 取り消し / やり直し\n"
+        "Enter: 確定 / Esc: 開始前の選択範囲に戻す\n"
+        "ホイール・中ボタン・Space: 通常どおりキャンバス操作"
+    ),
+}
+
+_EN_OVERRIDES = {
+    "Help text": (
+        "Click: select the object (replace)\n"
+        "Shift+click: add / Alt+click: subtract / Shift+Alt+click: intersect\n"
+        "Right-click: exclude from the last object / Ctrl+click: include in it\n"
+        "Drag: select with a box (same modifiers) / Ctrl+drag: box for the last object\n"
+        "[ ]: sensitivity / Backspace: undo the last click\n"
+        "Ctrl+Z / Ctrl+Shift+Z: undo / redo\n"
+        "Enter: finish / Esc: back to the selection before\n"
+        "Wheel, middle button, Space: canvas navigation as usual"
+    ),
 }
 
 
@@ -84,31 +106,22 @@ def _lang() -> str:
         if v:
             return v.lower()
     try:
+        from .qt_compat import QtCore
+
+        name = QtCore.QLocale().name()
+        if name:
+            return name.lower()
+    except Exception:
+        pass
+    try:
         loc = locale.getlocale()[0] or ""
     except (ValueError, TypeError):
         loc = ""
-    if not loc and os.name == "nt":
-        try:
-            import ctypes
-
-            lcid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-            if lcid & 0xFF == 0x11:  # LANG_JAPANESE
-                return "ja"
-        except Exception:
-            pass
     return loc.lower()
 
 
-_TABLE = _JA if _lang().startswith("ja") else {}
+_TABLE = _JA if _lang().startswith("ja") else _EN_OVERRIDES
 
 
 def _(s: str) -> str:
     return _TABLE.get(s, s)
-
-
-def translate_progress(msg: str) -> str:
-    """Translate a progress message that starts with a known phrase."""
-    for key in ("loading model…", "starting server…"):
-        if msg.startswith(key):
-            return _(key) + msg[len(key):]
-    return _(msg)

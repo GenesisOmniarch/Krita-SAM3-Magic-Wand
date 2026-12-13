@@ -1,89 +1,109 @@
-# Server protocol (API v1)
+# Engine protocol (stdin/stdout pipe)
 
-All endpoints are on `http://127.0.0.1:7865` by default. If the server was
-started with `--token`, every request needs `X-Auth-Token: <token>`.
+The Krita plug-in starts the engine as its own child process:
 
-Binary planes inside JSON are encoded as
-
-```json
-{"width": W, "height": H, "stride": S, "encoding": "zlib+base64", "data": "..."}
+```
+<venv>\Scripts\python.exe -u -m sam3_wand_engine --stdio [--engine sam3.1|mock] [--checkpoint PATH]
 ```
 
-`data` is `base64(zlib(rows))`; each row has `stride` bytes (`stride >= width`,
-padded to 4 in preview mode so it can back a cairo A8 surface directly).
+and talks to it **only through the child's stdin and stdout** (anonymous pipes).
+No socket is created and no port is opened.  The engine exits when its stdin
+is closed (Krita quit or crashed) or on a `shutdown` request.  Its stdout is
+reserved for frames: the worker moves `sys.stdout`/fd 1 to stderr at start-up,
+so a stray `print` from a library cannot corrupt the stream.  stderr is the
+log (`%LOCALAPPDATA%\SAM3MagicWand\engine.log`).
 
-## `GET /v1/health`
+## Framing
 
-```json
-{"status": "ok" | "loading" | "error", "version": "1.0.0", "api": 1,
- "engine": "sam3.1-multiplex", "device": "cuda:0 (...)", "images": 1,
- "error": "...", "loading_seconds": 12.3}
+Implemented in `wire.py` (one file, copied verbatim into the engine and the
+plug-in; a test keeps them identical):
+
+```
+uint32 LE  header length      | UTF-8 JSON object
+uint32 LE  payload length     | raw bytes (may be 0)
 ```
 
-## Images
+Request header: `{"id": n, "method": "...", "params": {...}}`.
+Response header: `{"id": n, "ok": true, "result": {...}}` or
+`{"id": n, "ok": false, "code": 400|404|500, "error": "message"}`.
+Requests are processed one at a time, in order.  The plug-in keeps at most one
+request in flight and replaces queued requests of the same *slot* (hover,
+one object) by newer ones.
 
-`GET /v1/images/<id>` — 200 if the server holds the image, 404 otherwise.
+| code | meaning |
+|---|---|
+| 400 | bad request |
+| 404 | unknown image (evicted or engine restarted): send it again with `add_image` |
+| 500 | model / internal error (details in the log) |
 
-`POST /v1/images` — body is raw interleaved 8-bit pixels (row major),
-optionally zlib-compressed (`Content-Encoding: deflate`). Headers:
-`X-Image-Width`, `X-Image-Height`, `X-Image-Channels` (1–4; alpha is
-composited over 50 % grey). Response: `{"image_id": "<sha1>", "cached": bool}`.
+## Methods
 
-The id is `sha1("{W}x{H}x{C}:" + raw_pixels)` so clients can check the cache
-before uploading.
+### `health` / `wait_ready`
 
-`POST /v1/release` — `{"image_id": ...}` frees the image and its model sessions.
+`{}` / `{"timeout"?: seconds}` →
+`{"status": "loading"|"ok"|"error", "engine", "device", "checkpoint", "error"?, "protocol": 2, "pid"}`.
+`wait_ready` returns once the model has loaded (or failed).
 
-## `POST /v1/compose`
+### `add_image`
 
-The client sends the whole *selection document*; the server caches model
-outputs per object and prompt, so repeated requests are cheap.
+params `{"image_id", "width", "height", "channels": 4|3|2|1, "order"?: "bgra", "full_width"?, "full_height"?}`,
+payload = `width*height*channels` bytes, rows tightly packed.
+Transparent pixels are composited over grey.  `full_*` is the size of the real
+image when the pixels are a down-scaled copy; every coordinate in other
+requests and results is in real image pixels.  The engine keeps a few images
+(LRU).
 
-```json
-{
-  "image_id": "…",
-  "doc": "dlg-1234",               // namespace for object ids (one per dialog)
-  "objects": [
-    {"id": 1, "type": "points", "op": "add",
-     "points": [[x, y, 1], [x, y, 0]],      // pixel coords, 1 = include, 0 = exclude
-     "box": [x0, y0, x1, y1] | null,
-     "threshold": 0.0},                    // logit threshold (lower = larger)
-    {"id": 2, "type": "concept", "op": "subtract",
-     "text": "person" | null,
-     "boxes": [[x0, y0, x1, y1, 1]],        // exemplar boxes, label 1/0
-     "min_score": 0.5, "exclude": [3], "include": [7]}
-  ],
-  "post": {"fill_holes": 0, "min_island": 0, "grow": 0, "smooth": 0,
-           "antialias": true, "edge_refine": 0, "feather": 0},
-  "output": {"mode": "preview", "max_side": 1280} | {"mode": "full"},
-  "active_id": 1,                  // preview only: also return that object's mask
-  "ephemeral": false               // drop this doc's objects after composing
-}
-```
+### `has_image`, `prepare`, `release`
 
-`op` is one of `add`, `subtract`, `intersect`, `replace`; objects are applied
-in order to an initially empty selection. Objects of the same `doc` that are
-missing from the request are released from the model session.
+`{"image_id"}` → `{"present"}` / computes the image embedding ahead of the
+first click / frees the image.
 
-Response:
+### `object_mask`
 
 ```json
-{"width": w, "height": h, "scale": s, "full_width": W, "full_height": H,
- "selection": <plane>,            // uint8 alpha, post-processed
- "edge": <plane>, "active": <plane>,   // preview only
- "bbox": [x0, y0, x1, y1] | null, "empty": false,
- "objects": [{"id": 1, "type": "points", "area": 1234, "bbox": [...]},
-             {"id": 2, "type": "concept", "area": 99, "bbox": [...],
-              "instances": [{"index": 0, "score": 0.93, "bbox": [...], "selected": true}]}],
- "timing_ms": 85.2}
+{"image_id": "...", "doc": "session3",
+ "object": {"id": 2, "type": "points", "points": [[x, y, 1], [x, y, 0]],
+            "box": [x0, y0, x1, y1] | null, "threshold": 0.0},
+ "live_ids": [1, 2],
+ "post": {"antialias": true, "grow": 0, "feather": 0, "fill_holes": 0,
+          "min_island": 0, "smooth": 0, "edge_refine": 0},
+ "output": {"mode": "full" | "preview", "max_side": 1024, "edge": false},
+ "ephemeral": false}
 ```
 
-## `POST /v1/hittest`
+or a concept object:
 
-`{"image_id", "x", "y", "concept": {"text", "boxes"}}` → `{"hits": [{"index", "score"}]}` —
-which instances of a concept contain the pixel.
+```json
+{"id": 3, "type": "concept", "text": "person" | null,
+ "boxes": [[x0, y0, x1, y1, label]], "seed_points": [[x, y, label]],
+ "min_score": 0.5, "include": [], "exclude": []}
+```
 
-## Errors
+- `points` label 1 = include, 0 = exclude.  `threshold` is the logit threshold
+  (plug-in: `-sensitivity * 6`).
+- `seed_points` ("select all similar"): the object under each click is
+  segmented first and its bounding box becomes an exemplar box.
+- `doc` + `id` identify the object across requests so that SAM can refine it;
+  objects of `doc` not in `live_ids` are dropped.  `ephemeral` drops the
+  object after answering (hover preview).
 
-`400` bad request, `401` bad token, `404` unknown image (upload again),
-`500` model error — all with `{"error": "message"}`.
+Result:
+
+```json
+{"id": 2, "mode": "full", "scale": 1.0, "out_width": W, "out_height": H,
+ "full_width": W, "full_height": H, "empty": false,
+ "x": 120, "y": 20, "width": 60, "height": 60,
+ "area": 3600, "bbox": [x0, y0, x1, y1], "edge": false,
+ "info": {"type": "concept", "instances": [{"index", "score", "bbox", "selected"}]},
+ "timing_ms": 12.3}
+```
+
+Payload: the `width*height` uint8 alpha of the crop at (`x`, `y`) in output
+pixels (= image pixels × `scale`; `scale` is 1 in `full` mode), followed by an
+equally sized edge plane when `edge` is true.  The plug-in writes the alpha
+into a Krita `Selection` with `setPixelData(data, x, y, width, height)` and
+combines the objects with `Selection.add/subtract/intersect`.
+
+### `shutdown`
+
+`{}` → `{"bye": true}`, then the worker exits.

@@ -215,3 +215,33 @@ def test_concept_request_format_and_sorting(engine):
     assert [round(i.score, 2) for i in insts] == [0.9, 0.4]
     # concept and interactive prompts use separate sessions
     assert h.concept_sid and h.interactive_sid is None
+
+
+def test_lost_session_is_restarted(engine):
+    from sam3_wand_engine.engines.base import PointPrompt
+
+    pred = engine._created["pred"]
+    h = engine.open(np.zeros((40, 60, 3), np.uint8))
+    prompt = PointPrompt(np.array([[30, 20]], np.float32), np.array([1], np.int32))
+    engine.predict_points(h, 1, prompt, False)
+    old_sid = h.interactive_sid
+    original = pred.handle_request
+
+    def expiring(request):
+        if request.get("session_id") == old_sid:
+            raise RuntimeError(f"Cannot find session {old_sid}; it might have expired")
+        return original(request)
+
+    pred.handle_request = expiring
+    out = engine.predict_points(h, 1, prompt, False)
+    assert out.shape == (40, 60) and h.interactive_sid != old_sid
+    assert engine._created["kwargs"]["session_expiration_sec"] >= 24 * 3600
+
+
+def test_prepare_warms_up_and_cleans_up(engine):
+    pred = engine._created["pred"]
+    h = engine.open(np.zeros((40, 60, 3), np.uint8))
+    engine.prepare(h)
+    types_ = [r["type"] for r in pred.requests]
+    assert types_[-3:] == ["start_session", "add_prompt", "remove_object"]
+    assert not h.live_obj_ids

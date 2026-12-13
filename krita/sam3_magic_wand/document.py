@@ -1,6 +1,6 @@
 """Selection document: the list of prompted objects that make up a selection.
 
-Pure Python (no GIMP / GTK) so that it can be unit-tested.  Every mutating
+Pure Python (no Krita / Qt) so that it can be unit-tested.  Every mutating
 method records an undo snapshot.
 """
 
@@ -95,14 +95,26 @@ class SelectionDocument:
             sensitivity=float(sensitivity),
         )
 
-    def new_concept_object(self, op: str = "add", text: str | None = None, box=None, box_label: int = 1, min_score: float = 0.5) -> dict:
+    def new_concept_object(
+        self,
+        op: str = "add",
+        text: str | None = None,
+        box=None,
+        box_label: int = 1,
+        min_score: float = 0.5,
+        seed=None,
+    ) -> dict:
+        """Open-vocabulary object: every instance matching a text, exemplar
+        boxes, or the objects under seed clicks ("select all similar")."""
         self.checkpoint()
         boxes = [[float(v) for v in box] + [int(box_label)]] if box is not None else []
+        seeds = [[float(seed[0]), float(seed[1]), int(box_label)]] if seed is not None else []
         return self._new(
             "concept",
             op,
             text=(text or "").strip() or None,
             boxes=boxes,
+            seed_points=seeds,
             min_score=float(min_score),
             exclude=[],
             include=[],
@@ -134,6 +146,15 @@ class SelectionDocument:
         o["boxes"].append([float(v) for v in box] + [int(label)])
         return o
 
+    def add_seed(self, x: float, y: float, label: int = 1) -> dict | None:
+        """Add a positive/negative example click to the active concept object."""
+        o = self.active
+        if o is None or o["type"] != "concept":
+            return None
+        self.checkpoint()
+        o.setdefault("seed_points", []).append([float(x), float(y), int(label)])
+        return o
+
     def remove_last_prompt(self) -> bool:
         """Remove the last click/box of the active object (object goes if empty)."""
         o = self.active
@@ -148,9 +169,12 @@ class SelectionDocument:
             if not o["points"] and not o.get("box"):
                 self._delete(o["id"])
         else:
-            if o["boxes"]:
+            seeds = o.setdefault("seed_points", [])
+            if seeds:
+                seeds.pop()
+            elif o["boxes"]:
                 o["boxes"].pop()
-            if not o["boxes"] and not o.get("text"):
+            if not o["boxes"] and not seeds and not o.get("text"):
                 self._delete(o["id"])
         return True
 
@@ -230,7 +254,7 @@ class SelectionDocument:
                     }
                 )
             else:
-                if not o.get("text") and not o["boxes"]:
+                if not o.get("text") and not o["boxes"] and not o.get("seed_points"):
                     continue
                 out.append(
                     {
@@ -239,6 +263,7 @@ class SelectionDocument:
                         "op": o["op"],
                         "text": o.get("text"),
                         "boxes": o["boxes"],
+                        "seed_points": list(o.get("seed_points") or []),
                         "min_score": float(o.get("min_score", 0.5)),
                         "exclude": list(o.get("exclude", [])),
                         "include": list(o.get("include", [])),
@@ -262,4 +287,6 @@ class SelectionDocument:
         label = f"“{o['text']}”" if o.get("text") else ""
         if o["boxes"]:
             label += f" ▭×{len(o['boxes'])}"
+        if o.get("seed_points"):
+            label += f" ≈×{len(o['seed_points'])}"
         return f"{sign} #{o['id']} {label.strip()}"

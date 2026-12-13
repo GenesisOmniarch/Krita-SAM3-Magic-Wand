@@ -1,0 +1,317 @@
+"""End-to-end test of the Krita plug-in with real Qt events.
+
+Krita itself is replaced by ``fake_krita`` (same API names as libkis); the
+engine is the real ``python -m sam3_wand_engine --stdio`` child process with
+the colour-based mock model.  Events go through ``QApplication.notify`` just
+like Krita's, so the application-wide event filter is exercised for real.
+"""
+
+import os
+import sys
+import time
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
+from PyQt5 import QtCore, QtGui  # noqa: E402
+
+import fake_krita  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+Qt = QtCore.Qt
+
+
+def scene():
+    img = np.zeros((120, 200, 4), np.uint8)
+    img[..., :3] = 128
+    img[..., 3] = 255
+    img[20:80, 20:80, :3] = (220, 40, 40)  # red square
+    img[20:80, 120:180, :3] = (40, 70, 220)  # blue square
+    img[95:110, 95:110, :3] = (220, 40, 40)  # small red square
+    return img
+
+
+@pytest.fixture(scope="module")
+def app():
+    a = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["test"])
+    yield a
+
+
+def wait(cond, timeout=15.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        QtWidgets.QApplication.processEvents()
+        if cond():
+            return True
+        time.sleep(0.003)
+    raise AssertionError("timed out")
+
+
+class Rig:
+    def __init__(self, app, tmp_path, **cfg):
+        os.environ["XDG_DATA_HOME"] = str(tmp_path)
+        fake_krita.install()
+        fake_krita.Krita._inst = None
+        self.krita = fake_krita.Krita.instance()
+        self.doc = fake_krita.Document(scene())
+        self.view = fake_krita.View(self.doc)
+        self.window = fake_krita.Window(self.view)
+        self.krita.window = self.window
+        self.canvas = self.window.canvas
+        app.processEvents()
+
+        from sam3_magic_wand.backend import EngineClient
+        from sam3_magic_wand.config import Config, _MemoryStore
+        from sam3_magic_wand.tool import MagicWandTool
+
+        self.config = Config(_MemoryStore())
+        self.config.set("python", sys.executable)
+        self.config.set("engine_path", os.path.join(ROOT, "engine"))
+        self.config.set("engine", "mock")
+        for k, v in cfg.items():
+            self.config.set(k, v)
+        self.tool = MagicWandTool(self.config, EngineClient(self.config), krita=self.krita)
+
+    # widget position of image pixel (x, y): image * 2 + (10, 20) in fake_krita.View
+    @staticmethod
+    def wpos(x, y):
+        return QtCore.QPointF(x * 2 + 10, y * 2 + 20)
+
+    def mouse(self, etype, x, y, button=Qt.LeftButton, buttons=None, mods=Qt.NoModifier):
+        if buttons is None:
+            buttons = button if etype != QtCore.QEvent.MouseButtonRelease else Qt.NoButton
+        ev = QtGui.QMouseEvent(etype, self.wpos(x, y), button, buttons, mods)
+        QtWidgets.QApplication.sendEvent(self.canvas, ev)
+        return ev
+
+    def click(self, x, y, button=Qt.LeftButton, mods=Qt.NoModifier):
+        self.mouse(QtCore.QEvent.MouseButtonPress, x, y, button, mods=mods)
+        self.mouse(QtCore.QEvent.MouseButtonRelease, x, y, button, mods=mods)
+        self.settle()
+
+    def drag(self, x0, y0, x1, y1, mods=Qt.NoModifier):
+        self.mouse(QtCore.QEvent.MouseButtonPress, x0, y0, mods=mods)
+        for i in range(1, 6):
+            t = i / 5.0
+            self.mouse(QtCore.QEvent.MouseMove, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, Qt.NoButton, Qt.LeftButton, mods)
+        self.mouse(QtCore.QEvent.MouseButtonRelease, x1, y1, mods=mods)
+        self.settle()
+
+    def key(self, key, mods=Qt.NoModifier):
+        ov = QtGui.QKeyEvent(QtCore.QEvent.ShortcutOverride, key, mods)
+        QtWidgets.QApplication.sendEvent(self.canvas, ov)
+        accepted = ov.isAccepted()
+        QtWidgets.QApplication.sendEvent(self.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, key, mods))
+        QtWidgets.QApplication.sendEvent(self.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyRelease, key, mods))
+        self.settle()
+        return accepted
+
+    def settle(self):
+        c = self.tool.client
+
+        def idle():
+            s = self.tool.session
+            return c._inflight is None and not c._pending and (s is None or not s.requested)
+
+        wait(idle)
+        for _ in range(5):
+            QtWidgets.QApplication.processEvents()
+
+    def sel(self):
+        s = self.doc.selection()
+        return None if s is None else s.a >= 128
+
+    def close(self):
+        self.tool.shutdown()
+        self.window.main.close()
+
+
+@pytest.fixture
+def rig(app, tmp_path):
+    r = Rig(app, tmp_path)
+    yield r
+    r.close()
+
+
+def start(rig):
+    rig.tool.set_active(True)
+    wait(lambda: rig.tool.client.state == "ready")
+    rig.settle()
+
+
+def test_click_modifiers_refine_undo_cancel(rig):
+    start(rig)
+    assert rig.tool.active
+    assert "KisToolSelectContiguous" in rig.krita.triggered  # Krita's own wand is the active tool
+    assert rig.tool.overlay is not None and rig.tool.overlay.parentWidget() is rig.canvas
+
+    rig.click(50, 50)  # plain click: the red square
+    m = rig.sel()
+    assert m is not None and m[50, 50] and m[20, 20] and m[79, 79] and not m[50, 150] and not m[5, 5]
+    assert QtCore.QEvent.MouseButtonPress not in rig.canvas.received  # Krita's tool never saw it
+
+    rig.click(150, 50, mods=Qt.ShiftModifier)  # add the blue square
+    m = rig.sel()
+    assert m[50, 50] and m[50, 150]
+    assert len(rig.tool.session.doc.objects) == 2
+
+    rig.click(150, 50, button=Qt.RightButton)  # exclude: refines the blue object
+    m = rig.sel()
+    assert m[50, 50] and not m[50, 150]
+    assert len(rig.tool.session.doc.objects) == 2
+
+    assert rig.key(Qt.Key_Z, Qt.ControlModifier)  # undo inside the session (Krita's Ctrl+Z is held back)
+    assert rig.sel()[50, 150]
+    assert rig.key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)  # redo
+    assert not rig.sel()[50, 150]
+
+    rig.key(Qt.Key_BracketRight)  # sensitivity of the current object
+    assert rig.tool.session.doc.active["sensitivity"] == pytest.approx(0.1)
+
+    assert rig.key(Qt.Key_Escape)  # back to the selection before the session (none)
+    assert rig.tool.session is None and rig.doc.selection() is None
+    # no session: Escape belongs to Krita again
+    assert not rig.key(Qt.Key_Escape)
+
+
+def test_plain_click_replaces_and_alt_subtracts(rig):
+    start(rig)
+    rig.click(50, 50)
+    rig.key(Qt.Key_Return)  # finish
+    assert rig.tool.session is None and rig.sel()[50, 50]
+    rig.click(150, 50)  # plain click = new selection (replace)
+    m = rig.sel()
+    assert m[50, 150] and not m[50, 50]
+    rig.key(Qt.Key_Return)
+    rig.click(150, 50, mods=Qt.ShiftModifier)  # no session: add to the existing selection
+    rig.click(50, 50, mods=Qt.ShiftModifier)
+    m = rig.sel()
+    assert m[50, 150] and m[50, 50]
+    rig.key(Qt.Key_Return)
+    rig.click(50, 50, mods=Qt.AltModifier)  # subtract from the existing selection
+    m = rig.sel()
+    assert m[50, 150] and not m[50, 50]
+    rig.click(150, 50, mods=Qt.AltModifier)  # subtract everything
+    # (only faint antialiasing residue may remain, as with Krita's own tools)
+    assert rig.doc.selection() is None or not rig.sel().any()
+
+
+def test_box_drag_and_navigation_passthrough(rig):
+    start(rig)
+    rig.drag(10, 10, 60, 90)  # box over the left part of the red square
+    m = rig.sel()
+    assert m[50, 30] and not m[50, 70] and not m[50, 150]
+    # middle button (pan) and wheel are left to Krita
+    rig.canvas.received.clear()
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 100, 60, Qt.MiddleButton)
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 100, 60, Qt.MiddleButton)
+    assert QtCore.QEvent.MouseButtonPress in rig.canvas.received
+    # Space held = Krita's pan: the click is not taken
+    rig.canvas.received.clear()
+    QtWidgets.QApplication.sendEvent(rig.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Space, Qt.NoModifier))
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 100, 60)
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 100, 60)
+    QtWidgets.QApplication.sendEvent(rig.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyRelease, Qt.Key_Space, Qt.NoModifier))
+    assert QtCore.QEvent.MouseButtonPress in rig.canvas.received
+    # another Krita shortcut with Ctrl (e.g. deselect) ends the session
+    assert rig.tool.session is not None
+    assert not rig.key(Qt.Key_A, Qt.ControlModifier | Qt.ShiftModifier)
+    assert rig.tool.session is None
+
+
+def test_hover_preview_and_overlay_paint(rig):
+    start(rig)
+    rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton)
+    wait(lambda: rig.tool._hover is not None)
+    h = rig.tool.hover_view()
+    assert h is not None and h["x"] == pytest.approx(120, abs=2) and h["w"] == pytest.approx(60, abs=3)
+    rig.click(50, 50)
+    rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton, Qt.ShiftModifier)
+    rig.tool._flash("hello", "info")
+    img = rig.tool.overlay.grab()  # runs paintEvent with hover, markers and bubble
+    assert not img.isNull()
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 10, 10)
+    rig.mouse(QtCore.QEvent.MouseMove, 40, 40, Qt.NoButton, Qt.LeftButton)
+    assert rig.tool.drag_view() is not None
+    assert not rig.tool.overlay.grab().isNull()
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 40, 40)
+    rig.settle()
+
+
+def test_text_and_similar_mode(rig):
+    start(rig)
+    rig.tool.select_by_text("blue", "replace")
+    rig.settle()
+    m = rig.sel()
+    assert m[50, 150] and not m[50, 50]
+    rig.config.set("mode", "similar")
+    rig.click(50, 50)  # all red things: both red squares
+    m = rig.sel()
+    assert m[50, 50] and m[100, 100] and not m[50, 150]
+
+
+def test_other_tool_and_toolbox_turn_it_off(rig):
+    start(rig)
+    rig.krita.action("KritaShape/KisToolBrush").trigger()
+    wait(lambda: not rig.tool.active)
+    rig.tool.set_active(True)
+    wait(lambda: rig.tool.active)
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, QtCore.QPointF(3, 3), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(rig.window.toolbox_button, ev)
+    wait(lambda: not rig.tool.active)
+    # once off, clicks reach Krita
+    rig.canvas.received.clear()
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 50, 50)
+    assert QtCore.QEvent.MouseButtonPress in rig.canvas.received
+
+
+def test_large_image_is_downscaled_and_layer_sampling(app, tmp_path):
+    r = Rig(app, tmp_path, max_side=100, sample="layer")
+    try:
+        start(r)
+        assert r.tool.image.params["width"] == 100 and r.tool.image.params["full_width"] == 200
+        r.click(50, 50)
+        m = r.sel()
+        assert m.shape == (120, 200)
+        assert m[50, 50] and m[22, 22] and m[77, 77] and not m[50, 150] and not m[10, 10]
+    finally:
+        r.close()
+
+
+def test_engine_missing_is_reported(app, tmp_path):
+    r = Rig(app, tmp_path, python=str(tmp_path / "nope" / "python.exe"))
+    try:
+        r.tool.set_active(True)
+        assert r.tool.client.state == "error"
+        text, kind, _pos = r.tool.bubble()
+        assert kind == "error" and "Python" in text
+        r.click(50, 50)  # does not crash, nothing selected
+        assert r.doc.selection() is None
+    finally:
+        r.close()
+
+
+def test_docker_panel(rig):
+    from sam3_magic_wand.docker import WandPanel
+
+    panel = WandPanel(rig.tool)
+    panel.toggle.click()
+    wait(lambda: rig.tool.client.state == "ready")
+    assert rig.tool.active
+    rig.click(50, 50)
+    assert panel.objects.count() == 1
+    panel.fill_holes.setChecked(True)
+    rig.settle()
+    assert rig.config.get("fill_holes") is True
+    panel.text.setText("blue")
+    panel.text_op.setCurrentIndex(1)  # add
+    panel.text_go.click()
+    rig.settle()
+    m = rig.sel()
+    assert m[50, 50] and m[50, 150]
+    panel.b_cancel.click()
+    assert rig.doc.selection() is None
+    panel.toggle.click()
+    assert not rig.tool.active

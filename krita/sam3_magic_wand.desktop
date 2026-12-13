@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=sam3_magic_wand
+X-Python-2-Compatible=false
+X-Krita-Manual=Manual.html
+Name=SAM3 Magic Wand
+Name[ja]=SAM3 マジックワンド
+Comment=Object-aware magic wand on the canvas, powered by SAM 3.1 (sam3.1_multiplex.pt)
+Comment[ja]=SAM 3.1 (sam3.1_multiplex.pt) による、物体を認識するキャンバス上のマジックワンド

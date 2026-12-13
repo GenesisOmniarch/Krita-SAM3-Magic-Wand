@@ -12,7 +12,7 @@ Two predictor sessions are kept per image because a text/exemplar
   selection object.
 * ``concept``     - open vocabulary prompts that return every instance.
 
-To offer a threshold ("sensitivity") slider like GIMP's magic wand, the raw
+To offer a threshold ("sensitivity") control like a magic wand's, the raw
 mask logits are needed rather than the binarised output. They are captured
 with a thin wrapper around the tracker's ``add_new_points``; if that ever
 fails (e.g. the internals change) the engine falls back to the binary masks
@@ -38,6 +38,11 @@ _BINARY_LOGIT = 8.0
 # full image size; keeping them at full size would cost ~100 MB per prompt for
 # a 24 MP photo, so they are stored at most this large (lossless in practice).
 MAX_LOGIT_SIDE = 1536
+# The predictor drops sessions that are idle for longer than this; the plug-in
+# keeps the model resident for the whole Krita session, so make it ~forever.
+SESSION_EXPIRATION_SEC = 30 * 24 * 3600
+# Object id used to warm up the image embedding (never a client object id).
+_WARMUP_OBJ_ID = 2_000_000_000
 
 
 def _has_fa3() -> bool:
@@ -116,6 +121,7 @@ class Sam31Engine(Engine):
             compile=compile,
             warm_up=False,
             async_loading_frames=False,
+            session_expiration_sec=SESSION_EXPIRATION_SEC,
         )
         self.checkpoint = checkpoint
         self.device = f"cuda:{torch.cuda.current_device()} ({torch.cuda.get_device_name()})"
@@ -191,10 +197,38 @@ class Sam31Engine(Engine):
                     log.debug("close_session failed: %s", exc)
         handle.interactive_sid = handle.concept_sid = None
 
+    def prepare(self, handle: _Handle) -> None:
+        """Run one throw-away click so that the image embedding is computed
+        (and cached by the session) before the user's first real click."""
+        try:
+            prompt = PointPrompt(
+                points=np.asarray([[handle.width / 2.0, handle.height / 2.0]], np.float32),
+                labels=np.asarray([1], np.int32),
+            )
+            self.predict_points(handle, _WARMUP_OBJ_ID, prompt, False)
+            self.remove_object(handle, _WARMUP_OBJ_ID)
+        except Exception as exc:  # warm-up is only an optimisation
+            log.debug("warm-up failed: %s", exc)
+
+    def _session_request(self, handle: _Handle, which: str, **req):
+        """``add_prompt`` on the image's interactive or concept session; the
+        session is (re)started when missing or when the predictor lost it."""
+        attr = "interactive_sid" if which == "interactive" else "concept_sid"
+        for attempt in (0, 1):
+            if getattr(handle, attr) is None:
+                setattr(handle, attr, self._start_session(handle))
+                if which == "interactive":
+                    handle.live_obj_ids.clear()
+            try:
+                return self._request(session_id=getattr(handle, attr), **req)
+            except Exception as exc:
+                if attempt or "session" not in str(exc).lower():
+                    raise
+                log.warning("SAM session lost (%s); starting a new one", exc)
+                setattr(handle, attr, None)
+
     def predict_points(self, handle: _Handle, obj_id: int, prompt: PointPrompt, refine: bool):
         torch = self._torch
-        if handle.interactive_sid is None:
-            handle.interactive_sid = self._start_session(handle)
         w, h = float(handle.width), float(handle.height)
 
         pts: list[list[float]] = []
@@ -209,9 +243,12 @@ class Sam31Engine(Engine):
             labels.append(int(lab))
 
         self._captured.pop(obj_id, None)
-        resp = self._request(
+        # the full prompt is sent every time (clear_old_points=True), so a
+        # restarted session gives the same result
+        resp = self._session_request(
+            handle,
+            "interactive",
             type="add_prompt",
-            session_id=handle.interactive_sid,
             frame_index=0,
             points=torch.tensor(pts, dtype=torch.float32),
             point_labels=torch.tensor(labels, dtype=torch.int32),
@@ -258,12 +295,8 @@ class Sam31Engine(Engine):
 
     def predict_concept(self, handle: _Handle, prompt: ConceptPrompt) -> Sequence[Instance]:
         torch = self._torch
-        if handle.concept_sid is None:
-            handle.concept_sid = self._start_session(handle)
         w, h = float(handle.width), float(handle.height)
-        req: dict[str, Any] = dict(
-            type="add_prompt", session_id=handle.concept_sid, frame_index=0
-        )
+        req: dict[str, Any] = dict(type="add_prompt", frame_index=0)
         text = (prompt.text or "").strip()
         if text:
             req["text"] = text
@@ -280,7 +313,7 @@ class Sam31Engine(Engine):
             )
         if "text" not in req and "bounding_boxes" not in req:
             return []
-        out = self._request(**req).get("outputs") or {}
+        out = self._session_request(handle, "concept", **req).get("outputs") or {}
         masks = np.asarray(out.get("out_binary_masks", np.zeros((0, 1, 1), bool)), dtype=bool)
         probs = np.asarray(out.get("out_probs", np.ones(len(masks))), dtype=np.float32)
         result = [Instance(mask=m, score=float(s)) for m, s in zip(masks, probs) if m.any()]

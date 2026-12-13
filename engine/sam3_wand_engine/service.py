@@ -1,9 +1,9 @@
-"""Selection composition service.
+"""Selection service: everything between the wire protocol and the model.
 
-The client (GIMP plug-in) owns the *selection document*: an ordered list of
+The client (Krita plug-in) owns the *selection document*: an ordered list of
 objects, each combined with the running selection by an operation
-(add / subtract / intersect).  The server is stateless from the client's
-point of view - every ``compose`` request carries the whole document - but it
+(add / subtract / intersect).  The service is stateless from the client's
+point of view - every request carries the full prompt of an object - but it
 caches everything expensive:
 
 * image embeddings live inside the engine sessions (one per image);
@@ -34,9 +34,11 @@ from .imaging import (
     bbox_of,
     edge_of,
     fit_size,
+    post_margin,
     postprocess,
     resize_area,
     resize_bilinear,
+    resize_bilinear_crop,
     resize_nearest,
 )
 from .protocol import API_VERSION, encode_plane
@@ -47,11 +49,11 @@ OPS = ("add", "subtract", "intersect", "replace")
 
 
 class RequestError(ValueError):
-    """Bad request from the client (HTTP 400)."""
+    """Bad request from the client (code 400)."""
 
 
 class NotFound(KeyError):
-    """Unknown image (HTTP 404): the client should upload it again."""
+    """Unknown image (code 404): the client should send it again."""
 
 
 # ---------------------------------------------------------------------------
@@ -101,23 +103,30 @@ class ConceptResult:
 @dataclass
 class ImageEntry:
     id: str
-    rgb: np.ndarray
+    rgb: np.ndarray  # what the model sees; may be smaller than the image
     handle: Any = None
+    full_hw: Optional[tuple] = None  # (height, width) of the real image
     docs: dict = field(default_factory=dict)  # doc -> {client_obj_id: PointsObject}
     concepts: "OrderedDict[tuple, ConceptResult]" = field(default_factory=OrderedDict)
+    seed_boxes: "OrderedDict[tuple, Optional[list]]" = field(default_factory=OrderedDict)
     previews: dict = field(default_factory=dict)
     last_used: float = field(default_factory=time.time)
 
     @property
     def height(self) -> int:
-        return int(self.rgb.shape[0])
+        return int(self.full_hw[0] if self.full_hw else self.rgb.shape[0])
 
     @property
     def width(self) -> int:
-        return int(self.rgb.shape[1])
+        return int(self.full_hw[1] if self.full_hw else self.rgb.shape[1])
+
+    @property
+    def in_scale(self) -> tuple[float, float]:
+        """(sx, sy): image pixel coordinates -> model input pixel coordinates."""
+        return self.rgb.shape[1] / float(self.width), self.rgb.shape[0] / float(self.height)
 
     def preview_rgb(self, h: int, w: int) -> np.ndarray:
-        if (h, w) == (self.height, self.width):
+        if (h, w) == self.rgb.shape[:2]:
             return self.rgb
         if (h, w) not in self.previews:
             self.previews = {(h, w): resize_area(self.rgb, h, w)}
@@ -204,18 +213,28 @@ class Service:
     def has_image(self, image_id: str) -> bool:
         return image_id in self._images
 
-    def add_image(self, image_id: str, rgb: np.ndarray) -> dict:
-        return self._run(self._add_image, image_id, rgb)
+    def add_image(self, image_id: str, rgb: np.ndarray, full_size: Optional[tuple] = None) -> dict:
+        """Register an image.  ``full_size`` = (width, height) of the real
+        image when ``rgb`` is a down-scaled copy; prompts and results always
+        use the real image's pixel coordinates."""
+        return self._run(self._add_image, image_id, rgb, full_size)
 
-    def _add_image(self, image_id: str, rgb: np.ndarray) -> dict:
+    def _add_image(self, image_id: str, rgb: np.ndarray, full_size: Optional[tuple] = None) -> dict:
         if image_id in self._images:
             self._images.move_to_end(image_id)
             return {"image_id": image_id, "cached": True}
         while len(self._images) >= self._max_images:
             _, old = self._images.popitem(last=False)
             self._close_entry(old)
-        self._images[image_id] = ImageEntry(id=image_id, rgb=rgb)
-        return {"image_id": image_id, "cached": False, "width": rgb.shape[1], "height": rgb.shape[0]}
+        full_hw = None
+        if full_size is not None:
+            fw, fh = int(full_size[0]), int(full_size[1])
+            if fw <= 0 or fh <= 0:
+                raise RequestError("bad full_size")
+            if (fh, fw) != rgb.shape[:2]:
+                full_hw = (fh, fw)
+        e = self._images[image_id] = ImageEntry(id=image_id, rgb=rgb, full_hw=full_hw)
+        return {"image_id": image_id, "cached": False, "width": e.width, "height": e.height}
 
     def release(self, image_id: str) -> dict:
         return self._run(self._release, image_id)
@@ -225,6 +244,17 @@ class Service:
         if e is not None:
             self._close_entry(e)
         return {"released": e is not None}
+
+    def prepare(self, image_id: str) -> dict:
+        """Compute the image embedding ahead of the first click."""
+        return self._run(self._prepare, image_id)
+
+    def _prepare(self, image_id: str) -> dict:
+        t0 = time.perf_counter()
+        e = self._entry(image_id)
+        assert self._engine is not None
+        self._engine.prepare(e.handle)
+        return {"image_id": image_id, "timing_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
 
     def _close_entry(self, e: ImageEntry) -> None:
         if e.handle is not None and self._engine is not None:
@@ -282,10 +312,11 @@ class Service:
                 # result does not depend on the order of edits (undo, moved points)
                 self._engine.remove_object(e.handle, po.engine_id)
                 po.engine_id = self._new_engine_id()
+        sx, sy = e.in_scale
         prompt = PointPrompt(
-            points=np.asarray([p[:2] for p in points], np.float32).reshape(-1, 2),
+            points=np.asarray([p[:2] for p in points], np.float32).reshape(-1, 2) * np.float32([sx, sy]),
             labels=np.asarray([int(p[2]) for p in points], np.int32),
-            box=np.asarray(box, np.float32) if box else None,
+            box=np.asarray(box, np.float32) * np.float32([sx, sy, sx, sy]) if box else None,
         )
         # float16 halves the cache size; logits only matter to ~0.01 precision
         logits = np.asarray(self._engine.predict_points(e.handle, po.engine_id, prompt, refine), np.float16)
@@ -306,28 +337,66 @@ class Service:
         if not objs:
             e.docs.pop(doc, None)
 
+    def _seed_box(self, e: ImageEntry, x: float, y: float) -> Optional[list]:
+        """Bounding box of the object under a click, used as an exemplar box
+        for "select all similar" (concept prompts need boxes, not points)."""
+        key = (round(float(x), 1), round(float(y), 1))
+        if key in e.seed_boxes:
+            return e.seed_boxes[key]
+        logits = self._points_logits(e, "_seed", 1, {"points": [[x, y, 1]]})
+        self._drop_objects(e, "_seed", set())
+        bb = None
+        if logits is not None:
+            lh, lw = logits.shape
+            lb = bbox_of(np.asarray(logits) > 0)
+            if lb:
+                sx, sy = e.width / float(lw), e.height / float(lh)
+                bb = [lb[0] * sx, lb[1] * sy, lb[2] * sx, lb[3] * sy]
+        e.seed_boxes[key] = bb
+        while len(e.seed_boxes) > 64:
+            e.seed_boxes.popitem(last=False)
+        return bb
+
     def _concept(self, e: ImageEntry, o: dict) -> ConceptResult:
         text = o.get("text")
-        boxes = o.get("boxes") or []
+        boxes = list(o.get("boxes") or [])
         for b in boxes:
             if len(b) not in (4, 5):
                 raise RequestError("concept boxes must be [x0, y0, x1, y1(, label)]")
+        for p in o.get("seed_points") or []:
+            if len(p) < 2:
+                raise RequestError("seed_points must be [x, y(, label)]")
+            bb = self._seed_box(e, p[0], p[1])
+            if bb:
+                boxes.append(list(bb) + [int(p[2]) if len(p) > 2 else 1])
         key = _concept_key(text, boxes)
         if key in e.concepts:
             e.concepts.move_to_end(key)
             return e.concepts[key]
         assert self._engine is not None
+        sx, sy = e.in_scale
         prompt = ConceptPrompt(
             text=text,
-            boxes=np.asarray([b[:4] for b in boxes], np.float32).reshape(-1, 4),
+            boxes=np.asarray([b[:4] for b in boxes], np.float32).reshape(-1, 4) * np.float32([sx, sy, sx, sy]),
             box_labels=np.asarray([int(b[4]) if len(b) > 4 else 1 for b in boxes], np.int32),
         )
         insts = self._engine.predict_concept(e.handle, prompt) if (key[0] or boxes) else []
+        masks = [np.asarray(i.mask, bool) for i in insts]
+        for m in masks:
+            if m.shape != e.rgb.shape[:2]:
+                raise RuntimeError(f"engine returned a {m.shape} mask for a {e.rgb.shape[:2]} image")
+        bboxes = []
+        for m in masks:
+            bb = bbox_of(m) or [0, 0, 0, 0]
+            # model pixels -> image pixels (bbox is [x0, y0, x1, y1], exclusive end)
+            bboxes.append(
+                [int(np.floor(bb[0] / sx)), int(np.floor(bb[1] / sy)), int(np.ceil(bb[2] / sx)), int(np.ceil(bb[3] / sy))]
+            )
         res = ConceptResult(
-            shape=(e.height, e.width),
-            packed=[np.packbits(np.asarray(i.mask, bool).reshape(-1)) for i in insts],
+            shape=e.rgb.shape[:2],
+            packed=[np.packbits(m.reshape(-1)) for m in masks],
             scores=[float(i.score) for i in insts],
-            bboxes=[bbox_of(np.asarray(i.mask, bool)) or [0, 0, 0, 0] for i in insts],
+            bboxes=bboxes,
         )
         e.concepts[key] = res
         while len(e.concepts) > self.MAX_CONCEPT_CACHE:
@@ -454,6 +523,150 @@ class Service:
         x0, y0, x1, y1 = [int(round(v / scale)) for v in bb]
         return [max(0, x0), max(0, y0), min(e.width, x1), min(e.height, y1)]
 
+    # -- single object masks (used by the Krita plug-in) -----------------------
+
+    def object_mask(self, req: dict) -> tuple[dict, bytes]:
+        """Mask of one selection object, cropped to where it is non-zero.
+
+        Request::
+
+            {"image_id", "doc", "object": {...one object as in compose...},
+             "live_ids": [ids of objects still in the document] (optional),
+             "post": {...PostParams...},
+             "output": {"mode": "full" | "preview", "max_side": 1024, "edge": bool},
+             "ephemeral": bool}
+
+        Returns ``(result, payload)``; the payload is the uint8 alpha of the
+        ``width`` x ``height`` crop at ``x, y`` (output pixels; output pixels =
+        image pixels x ``scale``), followed by an equally sized edge plane when
+        ``output.edge`` is true.
+        """
+        return self._run(self._object_mask, req)
+
+    def _object_mask(self, req: dict) -> tuple[dict, bytes]:
+        t0 = time.perf_counter()
+        if "image_id" not in req:
+            raise RequestError("image_id is required")
+        e = self._entry(str(req["image_id"]))
+        doc = str(req.get("doc") or "default")
+        o = req.get("object")
+        if not isinstance(o, dict):
+            raise RequestError("object is required")
+        try:
+            oid = int(o["id"])
+        except (KeyError, TypeError, ValueError):
+            raise RequestError("object needs an integer id")
+        post = PostParams.from_dict(req.get("post"))
+        out_cfg = req.get("output") or {}
+        mode = out_cfg.get("mode", "full")
+        if mode not in ("preview", "full"):
+            raise RequestError("output.mode must be 'preview' or 'full'")
+        max_side = int(out_cfg.get("max_side", 1024)) if mode == "preview" else None
+        oh, ow, scale = fit_size(e.height, e.width, max_side)
+        live = req.get("live_ids")
+        if live is not None:
+            self._drop_objects(e, doc, {int(i) for i in live} | {oid})
+
+        margin = post_margin(post, scale)
+        kind = o.get("type", "points")
+        info: dict = {"id": oid, "type": kind}
+        crop = None  # (bool mask, x0, y0)
+        if kind == "points":
+            logits = self._points_logits(e, doc, oid, o)
+            if logits is not None:
+                crop = self._threshold_crop(logits, float(o.get("threshold", 0.0)), oh, ow, margin)
+        elif kind == "concept":
+            cres = self._concept(e, o)
+            min_score = float(o.get("min_score", 0.5))
+            exclude = {int(i) for i in (o.get("exclude") or [])}
+            include = {int(i) for i in (o.get("include") or [])}
+            chosen = []
+            inst_info = []
+            for i, (sc, bb) in enumerate(zip(cres.scores, cres.bboxes)):
+                on = (sc >= min_score and i not in exclude) or i in include
+                if on:
+                    chosen.append(i)
+                inst_info.append({"index": i, "score": round(sc, 4), "bbox": bb, "selected": bool(on)})
+            info["instances"] = inst_info
+            if chosen:
+                masks = cres.masks_at(oh, ow)
+                x0 = max(0, int(min(cres.bboxes[i][0] for i in chosen) * scale) - margin - 1)
+                y0 = max(0, int(min(cres.bboxes[i][1] for i in chosen) * scale) - margin - 1)
+                x1 = min(ow, int(np.ceil(max(cres.bboxes[i][2] for i in chosen) * scale)) + margin + 1)
+                y1 = min(oh, int(np.ceil(max(cres.bboxes[i][3] for i in chosen) * scale)) + margin + 1)
+                m = np.zeros((y1 - y0, x1 - x0), bool)
+                for i in chosen:
+                    m |= masks[i][y0:y1, x0:x1]
+                crop = (m, x0, y0)
+        else:
+            raise RequestError(f"unknown object type {kind!r}")
+        if req.get("ephemeral"):
+            self._drop_objects(e, doc, set())
+
+        want_edge = bool(out_cfg.get("edge", mode == "preview"))
+        alpha = None
+        if crop is not None and crop[0].any():
+            m, x0, y0 = crop
+            guide = None
+            if post.edge_refine > 0:
+                guide = e.preview_rgb(oh, ow)[y0 : y0 + m.shape[0], x0 : x0 + m.shape[1]]
+            a = postprocess(m, post, scale=scale, guide_rgb=guide)
+            bb = bbox_of(a > 0)
+            if bb:
+                alpha = np.ascontiguousarray(a[bb[1] : bb[3], bb[0] : bb[2]])
+                ax, ay = x0 + bb[0], y0 + bb[1]
+        result = {
+            "id": oid,
+            "mode": mode,
+            "scale": scale,
+            "out_width": ow,
+            "out_height": oh,
+            "full_width": e.width,
+            "full_height": e.height,
+            "info": info,
+        }
+        if alpha is None:
+            result.update({"empty": True, "x": 0, "y": 0, "width": 0, "height": 0, "area": 0, "bbox": None})
+            payload = b""
+        else:
+            h, w = alpha.shape
+            hard = alpha >= 128
+            result.update(
+                {
+                    "empty": False,
+                    "x": int(ax),
+                    "y": int(ay),
+                    "width": int(w),
+                    "height": int(h),
+                    "area": int(round(int(hard.sum()) / (scale * scale))),
+                    "bbox": self._full_bbox([ax, ay, ax + w, ay + h], scale, e),
+                }
+            )
+            payload = alpha.tobytes()
+            if want_edge:
+                payload += (edge_of(hard).astype(np.uint8) * 255).tobytes()
+        result["edge"] = want_edge and alpha is not None
+        result["timing_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+        return result, payload
+
+    @staticmethod
+    def _threshold_crop(logits: np.ndarray, thr: float, oh: int, ow: int, margin: int):
+        """Threshold ``logits`` resized to (oh, ow), only around the object."""
+        lg = np.asarray(logits, dtype=np.float32)
+        lh, lw = lg.shape
+        lb = bbox_of(lg > thr)
+        if lb is None:
+            return None
+        sy, sx = oh / float(lh), ow / float(lw)
+        # a bilinear sample is positive only within one source pixel of a
+        # positive source pixel: expand by that, plus the post-processing margin
+        y0 = max(0, int(np.floor((lb[1] - 1) * sy)) - margin - 1)
+        y1 = min(oh, int(np.ceil((lb[3] + 1) * sy)) + margin + 1)
+        x0 = max(0, int(np.floor((lb[0] - 1) * sx)) - margin - 1)
+        x1 = min(ow, int(np.ceil((lb[2] + 1) * sx)) + margin + 1)
+        m = resize_bilinear_crop(lg, oh, ow, y0, y1, x0, x1) > thr
+        return m, x0, y0
+
     # -- hit test -------------------------------------------------------------
 
     def hittest(self, req: dict) -> dict:
@@ -461,13 +674,15 @@ class Service:
 
     def _hittest(self, req: dict) -> dict:
         e = self._entry(str(req["image_id"]))
-        x, y = float(req["x"]), float(req["y"])
-        xi = int(min(max(x, 0), e.width - 1))
-        yi = int(min(max(y, 0), e.height - 1))
+        sx, sy = e.in_scale
+        x, y = float(req["x"]) * sx, float(req["y"]) * sy
+        mh, mw = e.rgb.shape[:2]
+        xi = int(min(max(x, 0), mw - 1))
+        yi = int(min(max(y, 0), mh - 1))
         cres = self._concept(e, req.get("concept") or {})
         hits = []
         for i, p in enumerate(cres.packed):
-            bit = yi * e.width + xi
+            bit = yi * mw + xi
             if (p[bit >> 3] >> (7 - (bit & 7))) & 1:
                 hits.append({"index": i, "score": round(cres.scores[i], 4)})
         return {"hits": hits}

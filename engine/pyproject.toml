@@ -3,9 +3,9 @@ requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sam3-wand-server"
-version = "1.0.0"
-description = "SAM 3.1 (sam3.1_multiplex.pt) inference server for the GIMP SAM3 Magic Wand plug-in"
+name = "sam3-wand-engine"
+version = "2.0.0"
+description = "SAM 3.1 (sam3.1_multiplex.pt) engine for the Krita SAM3 Magic Wand plug-in (stdio pipe, no server)"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 dependencies = [
@@ -21,7 +21,7 @@ sam3 = ["sam3 @ git+https://github.com/facebookresearch/sam3.git"]
 test = ["pytest"]
 
 [project.scripts]
-sam3-wand-server = "sam3_wand_engine.__main__:main"
+sam3-wand-engine = "sam3_wand_engine.__main__:main"
 
 [tool.setuptools]
 packages = ["sam3_wand_engine", "sam3_wand_engine.engines"]

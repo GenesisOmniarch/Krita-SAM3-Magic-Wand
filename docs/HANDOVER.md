@@ -1,6 +1,6 @@
 # 引継ぎ仕様書 — Krita SAM3 Magic Wand
 
-最終更新: 2026-12-13 / ブランチ: `claude/beautiful-brown-j7u07z`
+最終更新: 2026-12-13 / ブランチ: `claude/inspiring-feynman-uqg7n7`
 
 このリポジトリは「GIMP SAM3 Magic Wand」として始まり、途中で **Krita 向けに方針転換**した。
 この文書は、作業を引き継ぐ人(または次の Claude セッション)が、経緯・決定事項・現状・残作業を
@@ -25,102 +25,86 @@ R3/R4/R7 は GIMP では実現不可能だった(§6)ため R8 に至った。�
 
 ---
 
-## 2. 現在のリポジトリ状態
+## 2. 現在のリポジトリ状態(実装完了・実機未検証)
 
-### 2.1 構成(このコミット時点)
+### 2.1 構成
 
 ```
-engine/                      推論・合成エンジン(Krita 非依存、純 Python + numpy/scipy)
-  pyproject.toml             ※ name/description/scripts がまだ旧サーバー名のまま(要更新)
+engine/                      推論エンジン(Krita 非依存、Python 3.12 + numpy/scipy/pillow (+ torch/sam3))
+  pyproject.toml             sam3-wand-engine 2.0.0、スクリプト sam3-wand-engine
   sam3_wand_engine/
-    __init__.py              __version__ = "1.0.0"
-    __main__.py              ※ 削除済みの app.py(HTTP)を import しているため現在動かない(要書き換え)
-    service.py               Service: 画像キャッシュ・オブジェクト合成・ロジットキャッシュ(再利用する中核)
-    imaging.py               リサイズ・後処理(穴埋め/島除去/拡縮/平滑/エッジ補正/ぼかし)
-    protocol.py              image_id(sha1), encode_plane/decode_plane(zlib+base64), decode_image_body
-    engines/
-      base.py                Engine インターフェース、PointPrompt/ConceptPrompt/Instance
-      mock.py                モデル不要のテスト用エンジン(色の塗りつぶし)
-      sam31.py               SAM 3.1 multiplex エンジン(CUDA 必須)
+    __main__.py              --stdio(既定、Krita の子プロセス)/ --check(診断)/ --engine mock
+    worker.py                stdin/stdout ワーカー(stdout 保護、EOF で終了)
+    wire.py                  フレーミング(純 Python)※ krita/sam3_magic_wand/wire.py と同一内容(テストで検査)
+    service.py               画像 LRU・ロジット/概念キャッシュ・object_mask(物体単位・外接矩形で切り抜き)
+                             ・縮小入力(full_size)・類似選択(seed_points)・旧 compose
+    imaging.py               リサイズ(切り抜き付きバイリニア)・後処理
+    protocol.py              image_id / plane エンコード(compose 用)/ decode_image_body
+    engines/base.py, mock.py, sam31.py   sam31: prepare(埋め込みの先行計算)・セッション失効時の再作成
 krita/
+  sam3_magic_wand.desktop    Python プラグイン定義
   sam3_magic_wand/
-    document.py              SelectionDocument(プロンプト履歴・undo/redo)— GIMP 版から移設、Qt 非依存
-    i18n.py                  英→日翻訳テーブル — GIMP 版から移設、文言は GIMP 前提のものが残る(要整理)
-tests/                       pytest(33 passed, 1 skipped: torch が無いため補間同等性テストのみ skip)
-docs/protocol.md             旧 HTTP プロトコル文書 ※ 削除または stdio 版に書き換え
-README.md                    ※ GIMP 版の内容のまま(要全面書き換え)
-LICENSE                      MIT + SAM License の注記
+    __init__.py, extension.py  アクション(ツール>スクリプト、トグル)・Docker 登録
+    tool.py                  キャンバス操作の中核(アプリ全体 eventFilter、セッション、選択反映)
+    overlay.py               キャンバスに重ねる透明 widget(ホバー・点・矩形・状態バブル)
+    backend.py               エンジン子プロセス管理(パイプ、読み書きスレッド、slot によるコアレス)
+    kritaglue.py             libkis ヘルパ(キャンバス検出・座標変換・画像取得・Selection)
+    docker.py                Docker UI(WandPanel)
+    config.py                設定(kritarc)、venv 自動検出、子プロセス用環境変数の掃除
+    document.py              SelectionDocument(プロンプト履歴・undo/redo、seed_points)
+    qt_compat.py             PyQt5/PyQt6 両対応
+    i18n.py                  日本語 UI
+    Manual.html
+scripts/setup_windows.ps1    venv 作成・PyTorch(CUDA)/sam3/triton-windows/engine 導入・プラグイン配置・チェックポイント配置・診断
+scripts/setup_linux.sh       同 Linux 版(--mock で GPU 無し確認用)
+tests/                       pytest 60 passed / 1 skipped(torch 無しの補間同等性のみ skip)
+  fake_krita.py              libkis 同名 API の代替(Qt イベントで通し試験するため)
+  test_krita_tool.py         オフスクリーン Qt + 実子プロセス(mock エンジン)で操作を通し試験
+  test_worker.py / test_service.py / test_sam31_glue.py / test_document.py / test_imaging.py / test_no_server.py
+docs/protocol.md             stdio プロトコル仕様
 ```
 
-### 2.2 削除済み(GIMP/HTTP 関連)
+### 2.2 検証済み / 未検証
 
-`plugin/`(GIMP 3 プラグイン、GTK ダイアログ)、`engine/.../app.py`(HTTP サーバー)、
-`scripts/*`(GIMP 用インストーラ・サーバー起動スクリプト)、`docs/dialog-mock.png`、
-`tests/test_gimp_plugin_stub.py`、`tests/test_http_client.py`。
-必要なら初回コミット `f86d439` から取り出せる(例: `git show f86d439:plugin/sam3-magic-wand/sam3wand/ui.py`)。
-特に旧 `ui.py` のキャンバス操作(点・矩形・ズーム・プレビュー描画)と `client.py` の
-設定保存(`config_dir` / `load_config` / `save_config`)はロジックの参考になる。
-
-### 2.3 検証済み / 未検証
-
-- 検証済み: エンジンの単体テスト(mock エンジン、偽 torch / 偽 sam3 を使った sam31 の接着コード)、
-  `SelectionDocument`、旧 GTK UI の操作(Xvfb 上)。
-- **未検証**: 実 GPU・実モデルでの推論、実 Krita 上での動作(この開発環境には GPU も Krita も無い)。
-  `download.pytorch.org` がプロキシで遮断されており torch もインストールできない。
+- 検証済み(この環境): 全テスト。setup_linux.sh --mock による venv 作成 → インストール済みプラグインが venv を
+  自動検出 → 子プロセス起動 → クリックで選択、まで通しで確認。オーバーレイ描画をオフスクリーンで画像化して目視確認。
+- **未検証**: 実 Krita(5.2 / 6.x)上での動作、実 GPU・実モデル(sam3.1_multiplex.pt)での推論、
+  setup_windows.ps1 の実行(この環境は Windows・GPU・Krita 無し、download.pytorch.org 不可)。
 
 ---
 
-## 3. 目標アーキテクチャ(Krita)
+## 3. アーキテクチャ(実装済み)
 
 ```
 Krita (Windows, 公式インストーラ)
- └─ Python プラグイン sam3_magic_wand  (%APPDATA%\krita\pykrita\)
-     ├─ Extension: アクション「SAM3 マジックワンド」(トグル、ショートカット割当可)
-     ├─ CanvasTool: キャンバス widget に eventFilter を装着 → クリック/ドラッグを横取り
-     │    ├─ 画面座標 → 画像ピクセル座標の変換(View の変換行列)
-     │    └─ オーバーレイ widget(点・矩形・ホバー表示)
-     ├─ Docker(ツールオプション相当、Krita 本体ウィンドウ内にドッキング)
-     │    操作モード、感度、テキストプロンプト、オブジェクト一覧、仕上げ設定
-     ├─ SelectionDocument(プロンプト履歴、undo/redo)
-     └─ Backend
-          ├─ (A) インプロセス: Krita の Python に torch/sam3 を読み込み Service を直接呼ぶ
-          └─ (B) 子プロセス: python -m sam3_wand_engine --stdio
-                 stdin/stdout のパイプのみ(ポート無し)。Krita 終了で自動終了
+ └─ Python プラグイン sam3_magic_wand  (%APPDATA%\krita\pykrita\) — PyQt のみ使用、numpy 不要
+     ├─ Extension: アクション sam3_magic_wand_toggle(ツール>スクリプト、チェック式、ショートカット割当可)
+     ├─ MagicWandTool(tool.py)
+     │    ├─ オン中だけ QApplication に eventFilter を装着(Krita はフォーカス毎に canvas の filter を
+     │    │   付け直すので、canvas 自体への装着では先頭を保てない)
+     │    ├─ キャンバス上の左/右ボタン・ドラッグ・タブレット・一部キーのみ横取り。他は素通し
+     │    ├─ 座標: image→widget = flakeToImageTransform().inverted() * flakeToCanvasTransform()
+     │    │   (flakeToWidget は回転・反転を含むので補正不要。旧版の記述は誤り)
+     │    └─ Overlay(canvas の子 widget、マウス透過)
+     ├─ Docker(WandPanel): モード・感度・ホバー・サンプル・説明で選択・オブジェクト一覧・仕上げ・エンジン設定
+     └─ EngineClient(backend.py) ─ パイプ ─ python -m sam3_wand_engine --stdio(venv の Python 3.12)
 ```
 
-- 選択結果は **Krita ネイティブの選択範囲**(`Document.setSelection`)に反映 → 蟻の行進表示、
-  Krita の undo 履歴、他の選択ツールとの併用がそのまま使える。別ウィンドウは一切出さない(R3)。
-- HTTP サーバーは作らない(R4)。(B) の子プロセスはプラグインの内部実装であり、
-  ポートを開かずパイプでのみ通信する。ユーザーが起動・停止を意識することはない。
-- モデルは最初の使用時に読み込み、Krita 終了まで保持(R6)。
-
-### 3.1 Backend の選択方針
-
-1. Krita 同梱 Python のバージョンとビルド(`sys.version` に `MSC` を含むか)を起動時に確認。
-2. 設定された venv(セットアップスクリプトが作成)の Python バージョンが一致すれば
-   `site-packages` を `sys.path` に追加して (A) を試す。
-3. import 失敗・バージョン不一致なら (B) にフォールバック。
-   **Windows では (B) を既定にするのが安全**(Krita の Qt/DLL と torch の CUDA DLL の衝突、
-   Krita の GUI スレッドでの GIL 競合を避けられる)。(A) は設定で選べるオプション扱いが妥当。
-
-> 未確認事項: Windows 版 Krita 同梱 Python の正確なバージョン(3.10 系と推定)。
-> 依存は別リポジトリ(krita-deps-management)にあり、この環境では確認できなかった。
-> `sam3` のソースは Python 3.10 の構文で問題なくパースできることは確認済み。
-
-### 3.2 stdio ワーカープロトコル(案)
-
-- フレーム: `uint32 LE ヘッダ長` + `JSON ヘッダ(UTF-8)` + `uint32 LE ペイロード長` + `バイナリペイロード`。
-- リクエスト: `{"id": n, "method": "health"|"add_image"|"compose"|"hittest"|"release"|"shutdown", "params": {...}}`
-  - `add_image`: ペイロード = 生 RGBA/RGB バイト(`width/height/channels` はヘッダ)。
-    `image_id` は `protocol.image_id()` と同じ sha1。既にあれば再送不要(`has_image` 相当)。
-  - `compose`: `Service.compose()` の引数をそのまま渡す。マスクは base64 ではなく
-    **ペイロードに生バイト**で返す(JSON 内 base64 はやめて効率化)。
-- レスポンス: `{"id": n, "ok": true, "result": {...}}` / `{"id": n, "ok": false, "error": "...", "code": 400|404|500}`。
-- ワーカーは単一スレッドで順次処理(`Service` 内部の executor がもともと単一スレッド)。
-- プラグイン側は QProcess または `subprocess.Popen` + 読み取りスレッドで非同期処理。
-  連続クリック時は **最新のリクエストだけ残して古いものは捨てる**(コアレス)。
-- stdout はプロトコル専用。ログは stderr → プラグインがファイルに保存。
-- 親プロセス監視: stdin が EOF になったら即終了(Krita 強制終了時の孤児化防止)。
+- 選択: クリック毎に `object_mask(mode=full)` で **その物体だけ** を推論し、外接矩形に切り抜いたアルファを受信 →
+  `Selection.setPixelData` → セッション開始時の選択範囲(置換なら空)に `add/subtract/intersect` で合成 →
+  `Document.setSelection`(Undo 1 ステップ)。変更の無い物体はプラグイン側の Selection キャッシュを再利用。
+- セッション: 普通のクリックで開始(置換)。Shift/Alt 付きクリックはセッション内に物体を追加(セッションが無ければ
+  現在の選択範囲を土台に開始)。右/Ctrl クリックは直前の物体を修正。Enter で確定、Esc で開始前に戻す。
+  ドキュメント・画像・選択範囲が外部で変わった(他ツール・Ctrl 系ショートカット)と判定したらセッションを終了。
+- 画像: 96px サムネイルの CRC で変更検知し、変わったときだけ全体を取得(結合=Document.projection、
+  アクティブレイヤー=Node.projectionPixelData(BGRA))。最大辺 4096 px 超は縮小して送り、結果は元解像度で返す。
+- ホバー: マウス停止 30ms 後に `object_mask(mode=preview, ephemeral)` を最低優先度で送る(slot で最新のみ)。
+- 「類似をすべて」: クリック→その物体の bbox を SAM 3.1 の概念プロンプト(見本矩形)にして全インスタンス。
+- ツール切替: オン時に Krita の標準マジックワンド(KisToolSelectContiguous)をアクティブにし、
+  他ツールのアクション(名前が CamelCase で "Tool" を含む)発火やツールボックスのクリックで自動オフ。
+- エンジン: 初回オン時に起動しモデルを読み込み、Krita 終了まで常駐(R6)。Krita の PYTHONHOME/PYTHONPATH と
+  Krita フォルダを PATH から除いた環境で起動、Windows は CREATE_NO_WINDOW。stdin EOF で自動終了。
+  SAM のセッション失効(既定 20 分)は 30 日に延長し、失効時は自動で作り直す。
 
 ---
 
@@ -131,51 +115,16 @@ Krita (Windows, 公式インストーラ)
 | メインウィンドウ | `Krita.instance().activeWindow().qwindow()` | QMainWindow |
 | アクティブビュー | `Window.activeView()`、シグナル `activeViewChanged` | |
 | アクション登録 | `Window.createAction(id, text, menuLocation="tools/scripts")` | Extension.createActions 内で |
-| 座標変換 | `View.flakeToCanvasTransform()`、`View.flakeToImageTransform()`、`View.flakeToDocumentTransform()` | **Krita 5.2 以降**。回転・反転は含まない |
-| 回転/反転/ズーム | `View.canvas().rotation()`、`.mirror()`、`.zoomLevel()` | 回転・反転時は自前で補正が必要 |
-| 画像取得 | `Document.projection(x, y, w, h) -> QImage`、`Document.pixelData(...)`、`Node.projectionPixelData(...)` | 結合サンプリング=projection、アクティブレイヤー=Node |
-| 色空間 | `Document.colorModel()`、`colorDepth()` | RGBA/U8 以外は projection(QImage)経由で 8bit 化するのが簡単 |
-| 選択範囲取得 | `Document.selection()` | 無ければ None |
-| 選択範囲設定 | `Document.setSelection(Selection)` | Krita の undo コマンドとして積まれる |
-| 選択範囲生成 | `Selection()` → `setPixelData(QByteArray, x, y, w, h)` | 8bit 1ch のマスクを書き込む |
-| 選択演算 | `Selection.add/subtract/intersect/replace/symmetricDifference`、`grow/shrink/feather/smooth/invert` | Krita 側でも後処理可能 |
+| 座標変換 | `View.flakeToCanvasTransform()`、`View.flakeToImageTransform()` | **Krita 5.2 以降**。回転・反転・ズームを含む |
+| 画像取得 | `Document.projection(x, y, w, h) -> QImage`、`Node.projectionPixelData(...)` | U8 RGBA はメモリ上 BGRA |
+| 変更検知 | `Document.thumbnail(w, h)`、`Node.thumbnail(w, h)` | |
+| 選択範囲 | `Document.selection()`、`Document.setSelection(Selection)` | setSelection は KisSetGlobalSelectionCommand(Undo 可) |
+| 選択範囲生成 | `Selection()` → `setPixelData(QByteArray, x, y, w, h)` | |
+| 選択演算 | `Selection.add/subtract/intersect/duplicate`、`x/y/width/height` | width 等は selectedExactRect |
+| アクション | `Krita.instance().actions()`、`action(name)` | ツールのアクション名 = ツール ID |
 
-座標変換(ウィジェット座標 `p` → 画像ピクセル):
-
-```python
-f2c = view.flakeToCanvasTransform()
-f2i = view.flakeToImageTransform()
-inv, ok = f2c.inverted()
-img_pt = f2i.map(inv.map(QPointF(p)))
-```
-
-キャンバス widget の探し方: `qwindow()` 内の `QMdiArea.activeSubWindow()` の子孫から
-`QOpenGLWidget`(KisOpenGLCanvas2)または `KisQPainterCanvas` を探す。ビュー切替
-(`activeViewChanged`)・サブウィンドウ切替のたびに eventFilter を付け直す。
-
-### 4.1 Krita の慣習に合わせた操作仕様
-
-| 操作 | 動作 |
-|------|------|
-| クリック | 前景点(現在のオブジェクトに追加、無ければ新規) |
-| 右クリック / Ctrl+クリック | 背景点(除外) |
-| ドラッグ | 矩形プロンプト |
-| Shift + 操作 | 新規オブジェクト(追加) — Krita の「選択に追加」と同じ修飾キー |
-| Alt + 操作 | 新規オブジェクト(減算) |
-| Shift+Alt + 操作 | 新規オブジェクト(交差) |
-| Backspace | 最後のプロンプトを取り消し(`remove_last_prompt`) |
-| Ctrl+Z / Ctrl+Shift+Z | ツール有効中はセッション内 undo/redo、確定後は Krita 本体の undo |
-| Enter | 確定(セッション終了、Krita 選択範囲として残す) |
-| Esc | キャンセル(セッション開始前の選択範囲に戻す) |
-| ホイール・Space ドラッグ・中ボタン | **横取りしない**(Krita のパン/ズームをそのまま使う) |
-| ペンタブレット | `QTabletEvent` も横取りし、押下=クリックとして扱う |
-
-- ツール有効中は点・矩形をオーバーレイに描画、選択範囲は Krita の蟻の行進でライブ表示。
-- 推論中もキャンバス操作は止めない(非同期)。最新の結果だけを反映。
-- Docker の「説明で選択」欄にテキスト(英語)を入れると SAM 3.1 の概念検出で全インスタンスを選択。
-  インスタンスはオーバーレイ上のクリックでオン/オフ(`toggle_instance` / `hittest`)。
-
----
+キャンバス widget: `qwindow()` 内 `QMdiArea.activeSubWindow()` の子孫で、クラス名が
+`KisOpenGLCanvas2` / `KisQPainterCanvas` のもの(無ければ Kis*Canvas* の QOpenGLWidget)。
 
 ## 5. SAM 3.1 実装メモ(`engines/sam31.py` に反映済み)
 
@@ -209,60 +158,37 @@ img_pt = f2i.map(inv.map(QPointF(p)))
 
 ---
 
-## 7. 残作業(優先順)
+## 7. 残作業(実機での確認が中心)
 
-1. **エンジンの CLI を stdio ワーカーに書き換え**: `engine/sam3_wand_engine/worker.py` を新設し §3.2 を実装。
-   `__main__.py` は `--stdio`(既定)・`--check`(CUDA/モデル/依存の診断)・`--engine mock` を持つ形に。
-   `pyproject.toml` の name を `sam3-wand-engine` に、`[project.scripts]` を更新。
-2. **Krita プラグイン本体**(`krita/`):
-   - `sam3_magic_wand.desktop`(`X-KDE-Library=sam3_magic_wand`、`X-Python-2-Compatible=false` 等)
-   - `__init__.py`: `Krita.instance().addExtension(...)`、`addDockWidgetFactory(...)`
-   - `qt_compat.py`: PyQt5(Krita 5.x)/ PyQt6(Krita 6 系)両対応
-   - `extension.py`: トグルアクション、ビュー切替追従
-   - `canvas_tool.py`: eventFilter、座標変換、オーバーレイ、§4.1 の操作
-   - `docker.py`: 設定 UI(日本語化は `i18n.py`)
-   - `backend.py`: §3.1 の (A)/(B) 切替、非同期・コアレス、エラー表示(Docker 内のステータス行)
-   - `config.py`: venv パス、チェックポイント、Backend 方式、後処理設定の保存
-     (`Krita.instance().readSetting/writeSetting` を使うのが Krita 流)
-   - 画像取得: 既定は「結合サンプリング」= `Document.projection`。アクティブレイヤーのみも選択可。
-     画像サイズが大きい場合は `image_id` で再送を省く(ドキュメント変更検知は `modified` やハッシュで)。
-   - 選択反映: `compose(output.mode="full")` の結果を `Selection.setPixelData` → `Document.setSelection`。
-     ライブ更新時に Krita の undo 履歴が膨らむのを避けるため、
-     **ツール有効中の更新は 1 つの undo 単位にまとめる**方法を要調査
-     (候補: 確定時のみ `setSelection`、それまではオーバーレイでプレビュー表示)。
-3. **Windows セットアップスクリプト** `scripts/setup_windows.ps1`:
-   Krita のインストール先と同梱 Python のバージョン検出 → 同バージョンの Python で venv 作成 →
-   torch(CUDA 版、`download.pytorch.org` のインデックス)・sam3(git)・追加依存・`triton-windows` を導入 →
-   `engine` を `pip install` → プラグインを `%APPDATA%\krita\pykrita\` にコピー →
-   Krita の「Python プラグインマネージャー」で有効化する手順を表示。
-   チェックポイント(`sam3.1_multiplex.pt`)は Hugging Face の利用規約同意が必要なため手動配置を案内。
-4. **テスト**: worker のフレーミング(mock エンジンで往復)、座標変換の純関数部分、
-   backend のコアレス動作。Qt 部分は可能なら PyQt5 + Xvfb で eventFilter を合成イベントで確認。
-5. **README.md**(日本語)を Krita 版として全面書き換え。`docs/protocol.md` を stdio 版に置換。
-6. `i18n.py` の GIMP/サーバー前提の文言を削除・置換。
+1. **実 Krita での確認**(Windows 公式版 5.2.x、可能なら 6.x):
+   - アプリ全体 eventFilter でクリックが Krita の標準ワンドに届かないこと、パン/ズーム/回転が妨げられないこと
+   - Windows Ink / WinTab のペン入力(TabletPress が来るか、合成マウスイベントの抑止)
+   - OpenGL キャンバス上の子 widget オーバーレイが正しく合成されるか(駄目なら canvas の親に兄弟として置く)
+   - ツールボックスのクリック・ツールショートカットで自動オフになるか(アクション名の判定)
+   - `Selection()` を新規作成して `setSelection` した選択範囲の境界・Undo の挙動
+2. **実 GPU での確認**: `python -m sam3_wand_engine --check`、初回読み込み時間、クリック応答時間、
+   ホバーの負荷、GPU メモリ(8GB 以下なら `--max-images 1` を extra_args に)。
+   `sam31.py` のロジット取得フック(add_new_points)が実モデルで機能するか(失敗時は二値マスクに自動フォールバック)。
+3. setup_windows.ps1 の実行確認(py ランチャ検出、triton-windows、sam3 の zip インストール)。
+4. 必要なら: オブジェクト一覧から個別の感度・演算変更、インスタンス単位のオン/オフ(service.hittest は実装済み)。
 
 ---
 
 ## 8. リスク・未確定事項
 
-- Krita 同梱 Python のバージョン・ビルド(§3.1)。(B) を既定にすれば影響は限定的。
-- `flakeTo*Transform` は Krita 5.2 未満に無い → 5.2 未満は非対応と明記。
-- キャンバス回転・反転時の座標補正(変換に含まれない)。最初は「回転/反転中は警告」でも可。
-- Krita の undo 履歴との統合方法(§7-2)。
-- GPU メモリ: SAM 3.1 + 画像 4 枚 LRU。8GB 未満の GPU では `max_images` を下げる設定が必要かも。
+- Krita 5.2 未満は非対応(flakeTo*Transform が無い)。キャンバス上にエラー表示される。
+- Krita がキャンバス widget のクラス名を変えた場合は検出に失敗する(kritaglue.CANVAS_CLASSES)。
+- アンチエイリアスされた選択から同じ物体を減算すると縁にごく薄い選択が残る(Krita 標準ツールと同じ挙動)。
+- GPU メモリ: SAM 3.1 + 画像 3 枚 LRU。
 - SAM 3 のモデル利用は SAM License に従う(LICENSE に注記済み)。
 
 ---
 
 ## 9. 開発環境・運用ルール
 
-- 作業ブランチ: `claude/beautiful-brown-j7u07z`(ここにコミット・push)。PR はユーザーの指示があるまで作らない。
-- コミットメッセージ末尾:
-  ```
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_014sG5XK2YbKEApP1aPYGf78
-  ```
-- テスト実行: `python3 -m pytest -q`(`tests/conftest.py` が `engine/` と `krita/` を `sys.path` に追加)。
+- 作業ブランチ: `claude/inspiring-feynman-uqg7n7`(ここにコミット・push)。PR はユーザーの指示があるまで作らない。
+- テスト実行: `python3 -m pytest -q`(`pip install numpy scipy pillow pytest PyQt5`。
+  `tests/conftest.py` が `engine/`・`krita/`・`tests/` を `sys.path` に追加)。
 - 開発コンテナのネットワーク制限: `download.pytorch.org` は不可(torch 導入不可)。
   `git clone` で公開リポジトリ(facebookresearch/sam3、KDE/krita)は取得可能。
 - ユーザーとのやり取りは日本語。
