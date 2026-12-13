@@ -58,10 +58,7 @@ jobs:
           cat tests/krita_smoke.py >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
           printf '[python]\nenable_sam3_magic_wand=true\n' > ~/.config/kritarc
           /usr/bin/python3 -c "from PIL import Image; i = Image.new('RGB',(200,120),'white'); i.paste('red',(20,20,80,80)); i.save('/tmp/test.ppm')"
-          head -c 3000 squashfs-root/AppRun; echo; ls squashfs-root/usr/lib | grep -i python || true
-          export APPDIR=$PWD/squashfs-root APPIMAGE=$PWD/krita.AppImage
-          pyhome=$(dirname "$(dirname "$(ls -d squashfs-root/usr/lib/python3*/encodings | head -1)")")
-          echo "Python home candidate: $pyhome"
+          export APPDIR=$PWD/squashfs-root APPIMAGE=$PWD/krita.AppImage  # its Python finds its library from these
           timeout 180s xvfb-run -a -s "-screen 0 1600x1000x24" squashfs-root/AppRun --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result || true
           grep -E "Krita [0-9]|passed|pixels|Control|DIAG|Error|assert|Traceback" /tmp/result || true
           grep -F 'Krita toolbox smoke test passed' /tmp/result

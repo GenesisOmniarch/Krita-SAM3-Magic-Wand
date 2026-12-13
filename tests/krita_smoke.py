@@ -2,12 +2,52 @@
 import os
 import traceback
 
-from sam3_magic_wand.qt_compat import QT_API, QtCore, QtWidgets
+from sam3_magic_wand.qt_compat import QT_API, QtCore, QtGui, QtWidgets
 
-if QT_API == "PyQt6":  # Krita 6
-    from PyQt6.QtTest import QTest
-else:  # Krita 5
-    from PyQt5.QtTest import QTest
+try:
+    if QT_API == "PyQt6":  # Krita 6
+        from PyQt6.QtTest import QTest
+    else:  # Krita 5
+        from PyQt5.QtTest import QTest
+except ImportError:  # Krita 6's AppImage ships PyQt6 without QtTest
+
+    class QTest:
+        """The few QTest calls used here, sent as plain Qt events."""
+
+        @staticmethod
+        def qWait(ms):
+            loop = QtCore.QEventLoop()
+            QtCore.QTimer.singleShot(ms, loop.quit)
+            (loop.exec if hasattr(loop, "exec") else loop.exec_)()
+
+        @staticmethod
+        def _send(widget, kind, button, buttons, pos):
+            if pos is None:
+                pos = widget.rect().center()
+            local = QtCore.QPointF(pos)
+            QtWidgets.QApplication.sendEvent(widget, QtGui.QMouseEvent(
+                kind, local, QtCore.QPointF(widget.mapToGlobal(pos)), button, buttons,
+                QtCore.Qt.KeyboardModifier.NoModifier))
+
+        @staticmethod
+        def mouseMove(widget, pos=None):
+            QTest._send(widget, QtCore.QEvent.Type.MouseMove, QtCore.Qt.MouseButton.NoButton,
+                        QtCore.Qt.MouseButton.NoButton, pos)
+            QtWidgets.QApplication.processEvents()
+
+        @staticmethod
+        def mousePress(widget, button, pos=None):
+            QTest._send(widget, QtCore.QEvent.Type.MouseButtonPress, button, button, pos)
+
+        @staticmethod
+        def mouseRelease(widget, button, pos=None):
+            QTest._send(widget, QtCore.QEvent.Type.MouseButtonRelease, button, QtCore.Qt.MouseButton.NoButton, pos)
+            QtWidgets.QApplication.processEvents()
+
+        @staticmethod
+        def mouseClick(widget, button, pos=None):
+            QTest.mousePress(widget, button, pos=pos)
+            QTest.mouseRelease(widget, button, pos=pos)
 from krita import Krita
 
 
@@ -17,7 +57,7 @@ def check_toolbox():
 
         app = Krita.instance()
         win = app.activeWindow().qwindow()
-        print("Krita", app.version(), QT_API, flush=True)
+        print("Krita", app.version(), QT_API, "QTest" if hasattr(QTest, "keyClick") else "plain events", flush=True)
         assert app.activeDocument() is not None
         assert not app.action("sam3_magic_wand_toggle")
         section = win.findChild(QtWidgets.QWidget, "5 Krita/Select")
@@ -194,7 +234,12 @@ def check_toolbox():
                 QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(30 - i, (i % 3) - 1))
                 QTest.qWait(10)
             QTest.mousePress(tool.canvas, QtCore.Qt.MouseButton.LeftButton, pos=pos)
-            QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(2, 1))
+            # QTest.mouseMove sends a move without buttons; a hand holds the button
+            jitter = QtCore.QPointF(pos + QtCore.QPoint(2, 1))
+            QtWidgets.QApplication.sendEvent(tool.canvas, QtGui.QMouseEvent(
+                QtCore.QEvent.Type.MouseMove, jitter, QtCore.QPointF(tool.canvas.mapToGlobal(jitter.toPoint())),
+                QtCore.Qt.MouseButton.NoButton, QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.KeyboardModifier.NoModifier))
             QTest.mouseRelease(tool.canvas, QtCore.Qt.MouseButton.LeftButton, pos=pos + QtCore.QPoint(2, 1))
             wait_for(lambda: doc.selection() is not None)
             sel = doc.selection()
