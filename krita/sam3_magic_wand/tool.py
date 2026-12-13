@@ -42,10 +42,6 @@ log = logging.getLogger(__name__)
 
 DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
 HOVER_MAX_SIDE = 1024
-# "Similar" runs a whole SAM3 concept search per preview: wait until the
-# pointer rests instead of keeping the GPU busy while it moves.
-SIMILAR_HOVER_REST_MS = 150
-SIMILAR_HOVER_MIN_MOVE = 3.0  # screen pixels
 
 ET = QEvent.Type
 MOUSE_EVENTS = {ET.MouseButtonPress, ET.MouseButtonRelease, ET.MouseMove, ET.MouseButtonDblClick}
@@ -1057,24 +1053,16 @@ class MagicWandTool(QObject):
         if self._hover is not None and self._hover["op"] != self._hover_mods_op:
             self._hover["op"] = self._hover_mods_op
             self._update_overlay()
-        similar = self.config.get("mode") == "similar"
-        min_move = SIMILAR_HOVER_MIN_MOVE if similar else 1.0
-        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < min_move:
+        if self._hover_sent_wpos is not None and distance(wpos, self._hover_sent_wpos) < 1.0:
             self._hover_want = None
-            self._hover_timer.stop()
             return
+        # Throttle, don't debounce, in every mode: a debounced "similar" preview
+        # starts its search only after the pointer rests, so the click that
+        # follows finds nothing cached and waits for a whole search.
+        # EngineClient coalesces queued work in the hover slot behind clicks.
         self._hover_want = (ipt, QPointF(wpos))
-        if self.client.state != READY:
-            return  # sent once the engine is ready
-        delay = min(100, max(0, self.config.get("hover_delay")))
-        if similar:
-            # Debounce: restarting the timer on every move means the costly
-            # search runs only where the pointer rests.
-            self._hover_timer.start(max(SIMILAR_HOVER_REST_MS, delay))
-        elif not self._hover_timer.isActive():
-            # Throttle, don't debounce. Never restart a running timer on motion.
-            # EngineClient coalesces queued work in the hover slot behind clicks.
-            self._hover_timer.start(delay)
+        if self.client.state == READY and not self._hover_timer.isActive():
+            self._hover_timer.start(min(100, max(0, self.config.get("hover_delay"))))
 
     def _refresh_hover_request(self) -> None:
         self._hover_gen += 1
@@ -1087,10 +1075,7 @@ class MagicWandTool(QObject):
                     self._clear_hover()  # zoomed/panned so the image is no longer under the cursor
                     return
                 self._hover_want = (ipt, QPointF(self._mouse_wpos))
-                # zooming with the wheel moves the view on every tick: let
-                # the costly "similar" search wait until it stops
-                similar = self.config.get("mode") == "similar"
-                self._hover_timer.start(SIMILAR_HOVER_REST_MS if similar else 0)
+                self._hover_timer.start(0)
 
     def _send_hover(self) -> None:
         want, self._hover_want = self._hover_want, None
@@ -1221,7 +1206,9 @@ class MagicWandTool(QObject):
         text, kind, until = self._message
         if text and time.monotonic() < until:
             return text, kind, pos
-        if self.client.busy() and (self.session is not None and self.session.requested):
+        if self.session is not None and self.session.requested:
+            # also while a preview search still holds the engine: the click
+            # waits behind it and must not look as if nothing happened
             secs = self.client.inflight_seconds()
             if secs > SLOW_REQUEST_S:
                 return f"{_('Segmenting…')} {secs:.0f}s — {_('stuck? Restart the engine in the docker')}", "busy", pos

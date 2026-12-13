@@ -774,9 +774,8 @@ def test_emptied_selection_stays_empty_for_the_same_action(rig, action):
     assert rig.sel()[50, 150] and not rig.sel()[50, 50]
 
 
-def test_similar_preview_waits_until_the_pointer_rests(rig):
+def test_similar_preview_updates_while_moving(rig):
     from PyQt5.QtTest import QTest
-    from sam3_magic_wand import tool as tool_mod
     rig.config.set("mode", "similar")
     start(rig)
     sent = []
@@ -788,20 +787,45 @@ def test_similar_preview_waits_until_the_pointer_rests(rig):
         return submit(method, params, *a, **kw)
 
     rig.tool.client.submit = counting
-    times = []
     for i in range(25):
         rig.mouse(QtCore.QEvent.MouseMove, 25 + i * 2, 50, Qt.NoButton, Qt.NoButton)
-        times.append(time.monotonic())
         QTest.qWait(10)
-    gaps = [b - a for a, b in zip(times, times[1:])]
-    if max(gaps) < tool_mod.SIMILAR_HOVER_REST_MS / 1000.0 * 0.8:  # (a stalled test machine rests too)
-        assert sent == []  # 250 ms of motion, never resting: no search yet
+    # searched during the motion, without waiting for the pointer to rest
+    assert len(sent) >= 2 and sent[0]["type"] == "concept"
     wait(lambda: rig.tool.hover_view() is not None)
-    assert len(sent) == 1 and sent[0]["type"] == "concept"
-    # tiny jitter of a resting pointer does not start another search
-    rig.mouse(QtCore.QEvent.MouseMove, 73.5, 50.5, Qt.NoButton, Qt.NoButton)
-    QTest.qWait(tool_mod.SIMILAR_HOVER_REST_MS + 60)
-    assert len(sent) == 1
+
+
+def test_click_shows_progress_while_a_slow_preview_search_runs(app, tmp_path):
+    from PyQt5.QtTest import QTest
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "sitecustomize.py").write_text(
+        "import time\n"
+        "from sam3_wand_engine.engines import mock\n"
+        "_orig = mock.MockEngine.predict_concept\n"
+        "def _slow(self, *a, **k):\n"
+        "    time.sleep(0.5)\n"
+        "    return _orig(self, *a, **k)\n"
+        "mock.MockEngine.predict_concept = _slow\n"
+    )
+    r = Rig(app, tmp_path, mode="similar",
+            engine_path=str(shim) + os.pathsep + os.path.join(ROOT, "engine"))
+    try:
+        start(r)
+        r.mouse(QtCore.QEvent.MouseMove, 50, 50, Qt.NoButton, Qt.NoButton)
+        wait(lambda: r.tool.client._inflight is not None and r.tool.client._inflight.slot == "hover")
+        r.mouse(QtCore.QEvent.MouseButtonPress, 52, 50)
+        r.mouse(QtCore.QEvent.MouseButtonRelease, 52, 50)
+        QTest.qWait(20)
+        assert r.tool.client._inflight.slot == "hover"  # the click waits behind it...
+        text, kind, _pos = r.tool.bubble()
+        assert kind == "busy" and text  # ...but visibly
+        wait(lambda: r.sel() is not None and r.sel()[50, 50])
+        r.settle()
+        assert r.sel()[100, 100] and not r.sel()[50, 150]
+        assert r.tool.bubble()[1] != "busy"
+    finally:
+        r.close()
 
 
 def test_box_preview_survives_dragging_past_the_image_edge(rig):
