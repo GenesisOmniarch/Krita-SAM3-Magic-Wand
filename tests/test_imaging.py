@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from sam3_wand_server.imaging import (
+from sam3_wand_engine.imaging import (
     PostParams,
     bbox_of,
     edge_of,

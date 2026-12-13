@@ -21,7 +21,7 @@ sam3 = ["sam3 @ git+https://github.com/facebookresearch/sam3.git"]
 test = ["pytest"]
 
 [project.scripts]
-sam3-wand-server = "sam3_wand_server.__main__:main"
+sam3-wand-server = "sam3_wand_engine.__main__:main"
 
 [tool.setuptools]
-packages = ["sam3_wand_server", "sam3_wand_server.engines"]
+packages = ["sam3_wand_engine", "sam3_wand_engine.engines"]

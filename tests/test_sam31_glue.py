@@ -141,7 +141,7 @@ def engine(monkeypatch):
     monkeypatch.setitem(sys.modules, "sam3.model_builder", mb)
     import importlib
 
-    import sam3_wand_server.engines.sam31 as mod
+    import sam3_wand_engine.engines.sam31 as mod
 
     importlib.reload(mod)
     eng = mod.Sam31Engine(checkpoint=None, use_fa3=False, concept_threshold=0.25)
@@ -156,7 +156,7 @@ def test_builder_args_and_threshold(engine):
 
 
 def test_points_box_normalisation_and_logit_capture(engine):
-    from sam3_wand_server.engines.base import PointPrompt
+    from sam3_wand_engine.engines.base import PointPrompt
 
     rgb = np.zeros((40, 60, 3), np.uint8)
     h = engine.open(rgb)
@@ -182,8 +182,8 @@ def test_points_box_normalisation_and_logit_capture(engine):
 
 
 def test_large_logits_are_downsampled(engine, monkeypatch):
-    import sam3_wand_server.engines.sam31 as mod
-    from sam3_wand_server.engines.base import PointPrompt
+    import sam3_wand_engine.engines.sam31 as mod
+    from sam3_wand_engine.engines.base import PointPrompt
 
     monkeypatch.setattr(mod, "MAX_LOGIT_SIDE", 30)
     engine._created["pred"].hw = (40, 60)
@@ -193,7 +193,7 @@ def test_large_logits_are_downsampled(engine, monkeypatch):
 
 
 def test_binary_fallback_when_hook_cannot_capture(engine):
-    from sam3_wand_server.engines.base import PointPrompt
+    from sam3_wand_engine.engines.base import PointPrompt
 
     engine._created["pred"].break_hook = True
     h = engine.open(np.zeros((40, 60, 3), np.uint8))
@@ -202,7 +202,7 @@ def test_binary_fallback_when_hook_cannot_capture(engine):
 
 
 def test_concept_request_format_and_sorting(engine):
-    from sam3_wand_server.engines.base import ConceptPrompt
+    from sam3_wand_engine.engines.base import ConceptPrompt
 
     h = engine.open(np.zeros((40, 60, 3), np.uint8))
     insts = engine.predict_concept(

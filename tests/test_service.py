@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from sam3_wand_server.engines.mock import MockEngine
-from sam3_wand_server.protocol import decode_plane, image_id
-from sam3_wand_server.service import NotFound, RequestError, Service
+from sam3_wand_engine.engines.mock import MockEngine
+from sam3_wand_engine.protocol import decode_plane, image_id
+from sam3_wand_engine.service import NotFound, RequestError, Service
 
 
 def scene():

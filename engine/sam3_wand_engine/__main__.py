@@ -1,4 +1,4 @@
-"""Command line entry point: ``python -m sam3_wand_server``."""
+"""Command line entry point: ``python -m sam3_wand_engine``."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def main(argv=None) -> int:
         level=getattr(logging, args.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    log = logging.getLogger("sam3_wand_server")
+    log = logging.getLogger("sam3_wand_engine")
     if args.host not in ("127.0.0.1", "localhost", "::1") and not args.token:
         log.warning("listening on %s without --token: anyone on the network can use the server", args.host)
 

@@ -2,7 +2,7 @@ import os
 import sys
 
 
-from sam3wand.document import SENSITIVITY_SCALE, SelectionDocument  # noqa: E402
+from sam3_magic_wand.document import SENSITIVITY_SCALE, SelectionDocument  # noqa: E402
 
 
 def test_click_flow_and_undo_redo():
