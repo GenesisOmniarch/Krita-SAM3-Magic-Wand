@@ -42,13 +42,28 @@ def check_toolbox():
         options = win.findChild(QtWidgets.QDockWidget, "sharedtooldocker")
         assert options is not None
         original = options.widget()
+        app.writeSetting("KisToolSelectBase", "selectionAction", "3")
         QTest.mouseClick(button, QtCore.Qt.LeftButton)
         QTest.qWait(100)
         panel = options.widget().findChild(QtWidgets.QWidget, "sam3_options")
         assert panel is not None and panel.isVisible()
         assert panel.grow.isVisible() and panel.feather.isVisible()
         assert panel.operation.count() == 5 and panel.mode.count() == 4
-        panel.mode.setCurrentIndex(panel.mode.findData("boundary"))
+        assert panel.operation.currentData() == "intersect"
+        for strip in (panel.operation, panel.sample, panel.mode):
+            print("Option icons", [(b.objectName(), not b.icon().isNull()) for b in strip.group.buttons()], flush=True)
+        assert all(not b.icon().isNull() for b in panel.operation.group.buttons())
+        QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.LeftButton)
+        assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
+        QTest.mouseClick(panel.mode.group.button(1), QtCore.Qt.LeftButton)
+        QTest.qWait(100)
+        print("Option geometry", panel.operation.geometry(), panel.mode.geometry(), panel.grow.geometry(),
+              panel.feather.geometry(), panel.tolerance.prefix(), flush=True)
+        from sam3_magic_wand.kritaglue import capture_image
+        doc = app.activeDocument()
+        params, data = capture_image(doc, True, 512, {doc.activeNode().colorLabel()})
+        assert data[:3] == bytes([255, 0, 0]) and doc.activeNode().visible()
+        print("Label projection passed", flush=True)
         assert panel.boundary.isVisible() and panel.gap.isVisible()
         panel.grow.setValue(3)
         assert panel.dark_stop.isEnabled()

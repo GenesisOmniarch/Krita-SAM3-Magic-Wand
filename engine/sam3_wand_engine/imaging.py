@@ -325,7 +325,7 @@ def color_selection(rgb, obj, full_width, full_height):
         ref = target if boundary else patch[iy, ix]
         diff = np.abs(np.subtract(patch, ref, dtype=np.int16)).max(axis=2)
         valid = diff > tol if boundary else diff <= tol
-        if boundary and obj.get("gap", 0) > 0:
+        if obj.get("gap", 0) > 0:
             # Bridge short horizontal/vertical breaks without thickening the ink.
             ink = ~valid
             for axis, ratio in ((0, h / full_height), (1, w / full_width)):
@@ -342,10 +342,13 @@ def color_selection(rgb, obj, full_width, full_height):
             valid = ndi.binary_propagation(seed, mask=valid)
         if label == 0:
             result[valid] = 0
-        elif boundary or spread == 1 or tol == 0:
+        elif spread == 1 or (not boundary and tol == 0):
             result[valid] = 255
         else:
             # Full opacity through spread*tolerance, falling off to the threshold.
-            strength = (tol + 1 - diff[valid]) / (tol + 1 - spread * tol)
+            if boundary:
+                strength = (diff[valid] - tol) / max(1, (255 - tol) * (1 - spread))
+            else:
+                strength = (tol + 1 - diff[valid]) / (tol + 1 - spread * tol)
             result[valid] = np.maximum(result[valid], np.minimum(255, np.rint(255 * strength)))
     return out

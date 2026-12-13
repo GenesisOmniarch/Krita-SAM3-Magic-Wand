@@ -6,8 +6,10 @@ from .config import DEFAULTS, log_path
 from .i18n import _
 from .qt_compat import Qt, QtCore, QtGui, QtWidgets
 from .tool import MagicWandTool
+from .selection_widgets import SliderSpin, Strip, icon_button, native, section
 
-OPS = [("replace", "Replace"), ("add", "Add"), ("subtract", "Subtract"), ("intersect", "Intersect"), ("xor", "Symmetric difference")]
+OPS = [("replace", "Replace"), ("intersect", "Intersect"), ("add", "Add"),
+       ("subtract", "Subtract"), ("xor", "Symmetric Difference")]
 
 
 def _spin(minimum, maximum, step, decimals=1, suffix=""):
@@ -63,62 +65,113 @@ class WandPanel(QtWidgets.QWidget):
         outer.setSpacing(4)
 
         self.setObjectName("sam3_options")
+        # The same order and icon names as KisSelectionOptions (pixel only).
+        self.operation = Strip([
+            (key, "selection_" + ("symmetric_difference" if key == "xor" else key),
+             native(label, "@info:tooltip"), glyph)
+            for (key, label), glyph in zip(OPS, ("□", "∩", "+", "−", "⊻"))
+        ])
+        self.operation.currentIndexChanged.connect(lambda i: self._set("operation", self.operation.itemData(i)))
+        section(outer, "Action", native("Action", "The 'action' section label in selection tools options"), self.operation)
+
+        self.sample = Strip([
+            ("layer", "current-layer", native("Select regions found from the active layer", fallback="Active layer"), "▱"),
+            ("merged", "all-layers", native("Select regions found from the merging of all layers", fallback="All visible layers"), "▤"),
+            ("labels", "tag", native("Select regions found from the merging of layers with specific color labels",
+                                     fallback="Color labeled layers"), "◆"),
+        ])
+        self.sample.currentIndexChanged.connect(lambda i: self._set("sample", self.sample.itemData(i)))
+        section(outer, "Reference", native("Reference", "The 'reference' section label in selection tools options"), self.sample)
+        self.labels = QtWidgets.QWidget()
+        palette = QtWidgets.QHBoxLayout(self.labels)
+        palette.setContentsMargins(0, 0, 0, 0)
+        palette.setSpacing(1)
+        self.swatches = []
+        for i, rgb in enumerate((None, "#5baddc", "#97ca3f", "#f7e53d", "#ffaa3f",
+                                 "#b1663f", "#ee3233", "#bf6ad1", "#767772")):
+            b = QtWidgets.QToolButton()
+            b.setCheckable(True)
+            b.setFixedSize(20, 20)
+            b.setToolTip(_("Color label") + " " + str(i) if i else _("No label"))
+            b.setAccessibleName(b.toolTip())
+            b.setText("×" if not i else "")
+            b.setStyleSheet("QToolButton {background: " + (rgb or "transparent") +
+                            "; border: 1px solid palette(mid);} QToolButton:checked {border: 3px solid palette(text);}")
+            b.clicked.connect(self._labels_changed)
+            palette.addWidget(b)
+            self.swatches.append(b)
+        palette.addStretch()
+        outer.addWidget(self.labels)
+
+        self.mode = Strip([
+            ("color", "region-filling-flood-fill", native("Select regions similar in color to the clicked region",
+                                                         fallback="Similar color"), "▨"),
+            ("boundary", "region-filling-boundary-fill", native("Select all regions until a specific boundary color",
+                                                               fallback="Until boundary color"), "▣"),
+            ("object", "sam3-object", "SAM3 · " + _("Object"), "★"),
+            ("similar", "select-similar", "SAM3 · " + _("All similar"), "★★"),
+        ])
+        self.mode.currentIndexChanged.connect(lambda i: self._set("mode", self.mode.itemData(i)))
+        section(outer, "SelectionExtent", native("Selection extent",
+                "The 'selection extent' section label in contiguous selection tool options"), self.mode)
+        self.color_options = QtWidgets.QWidget()
+        cf = QtWidgets.QVBoxLayout(self.color_options)
+        cf.setContentsMargins(0, 0, 0, 0)
+        cf.setSpacing(4)
+        self.boundary = QtWidgets.QPushButton()
+        self.boundary.setToolTip(native("Boundary color"))
+        self.boundary.clicked.connect(self._choose_boundary)
+        self.tolerance = SliderSpin(native("Threshold: ", "The 'threshold' spinbox prefix in contiguous selection tool options"), 1, 100)
+        self.spread = SliderSpin(native("Spread: ", "The 'spread' spinbox prefix in contiguous selection tool options"), 0, 100, "%")
+        self.gap = SliderSpin(native("Close Gap: ", "The 'close gap' spinbox prefix in contiguous selection tool options"), 0, 64, " px", (0, 32))
+        self.gap.valueChanged.connect(lambda v: self._set_post("gap", int(v)))
+        self.tolerance.valueChanged.connect(lambda v: self._set_post("tolerance", round(v * 255 / 100)))
+        self.spread.valueChanged.connect(lambda v: self._set_post("spread", int(v)))
+        self.spread.setToolTip(_("Lower values make less similar pixels partly selected"))
+        for control in (self.boundary, self.tolerance, self.spread, self.gap):
+            cf.addWidget(control)
+        outer.addWidget(self.color_options)
+        self.limit_selection = QtWidgets.QCheckBox(native("Use selection as boundary",
+            "The 'use selection as boundary' checkbox in contiguous selection tool to use selection borders as boundary when filling"))
+        self.limit_selection.setToolTip(_("Clip each result to the selection present at the start"))
+        self.limit_selection.toggled.connect(lambda on: self._set_post("limit_selection", on))
+        outer.addWidget(self.limit_selection)
+
+        section(outer, "Adjustments", native("Adjustments", "The 'adjustments' section label in selection tools options"))
+        self.antialias = QtWidgets.QCheckBox(native("Anti-aliasing", "The anti-alias checkbox in fill tool options"))
+        outer.addWidget(self.antialias)
+        self.grow = SliderSpin(native("Grow: ", "The 'grow/shrink' spinbox prefix in selection tools options"),
+                               -200, 200, " px", (-40, 40), 1)
+        self.grow.setToolTip(native("Grow or shrink the selection by the set amount", fallback="Grow / shrink"))
+        self.stop_button = icon_button("stop-at-boundary", _("Stop at dark lines"), "◩")
+        self.stop_button.clicked.connect(self._toggle_stop)
+        grow_row = QtWidgets.QHBoxLayout()
+        grow_row.setSpacing(3)
+        grow_row.addWidget(self.grow, 1)
+        grow_row.addWidget(self.stop_button)
+        outer.addLayout(grow_row)
+        self.feather = SliderSpin(native("Feather: ", "The 'feather' spinbox prefix in selection tools options"),
+                                  0, 200, " px", (0, 40), 1)
+        outer.addWidget(self.feather)
+
         header = QtWidgets.QHBoxLayout()
-        title = QtWidgets.QLabel("<b>SAM3</b>")
+        header.addWidget(QtWidgets.QLabel("<b>SAM3</b>"), 1)
         self.reset = QtWidgets.QToolButton()
         self.reset.setText(_("Reset"))
         self.reset.setToolTip(_("Reset selection options without changing the engine"))
         self.reset.clicked.connect(self._reset)
-        header.addWidget(title, 1)
         header.addWidget(self.reset)
         outer.addLayout(header)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         outer.addWidget(self.status)
-
-        # main options
+        self.contiguous = QtWidgets.QCheckBox(_("Contiguous only"))
+        self.contiguous.toggled.connect(lambda on: self._set_post("contiguous", on))
+        outer.addWidget(self.contiguous)
         form = QtWidgets.QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
-        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.operation = QtWidgets.QComboBox()
-        for key, label in OPS:
-            self.operation.addItem(_(label), key)
-        self.operation.setToolTip(_("Shift adds, Alt subtracts, Shift+Alt intersects"))
-        self.operation.currentIndexChanged.connect(lambda i: self._set("operation", self.operation.itemData(i)))
-        form.addRow(_("Action"), self.operation)
-        self.mode = QtWidgets.QComboBox()
-        for key, label in (("object", "Object"), ("similar", "All similar"),
-                           ("color", "Similar color"), ("boundary", "Until boundary color")):
-            self.mode.addItem(_(label), key)
-        self.mode.currentIndexChanged.connect(lambda i: self._set("mode", self.mode.itemData(i)))
-        form.addRow(_("Mode"), self.mode)
-        self.limit_selection = QtWidgets.QCheckBox(_("Limit to initial selection"))
-        self.limit_selection.setToolTip(_("Clip each result to the selection present at the start"))
-        self.limit_selection.toggled.connect(lambda on: self._set_post("limit_selection", on))
-        form.addRow(self.limit_selection)
-
-        self.color_options = QtWidgets.QWidget()
-        cf = QtWidgets.QFormLayout(self.color_options)
-        cf.setContentsMargins(0, 0, 0, 0)
-        self.tolerance = _spin(0, 255, 1, 0)
-        self.spread = _spin(0, 100, 1, 0, "%")
-        self.contiguous = QtWidgets.QCheckBox(_("Contiguous only"))
-        self.gap = _spin(0, 64, 1, 0, _("px"))
-        self.gap.valueChanged.connect(lambda v: self._set_post("gap", int(v)))
-        self.boundary = QtWidgets.QPushButton()
-        self.boundary.clicked.connect(self._choose_boundary)
-        self.tolerance.valueChanged.connect(lambda v: self._set_post("tolerance", int(v)))
-        self.spread.valueChanged.connect(lambda v: self._set_post("spread", int(v)))
-        self.contiguous.toggled.connect(lambda on: self._set_post("contiguous", on))
-        self.spread.setToolTip(_("Lower values make less similar pixels partly selected"))
-        cf.addRow(_("Threshold"), self.tolerance)
-        cf.addRow(_("Spread"), self.spread)
-        cf.addRow(self.contiguous)
-        cf.addRow(_("Boundary color"), self.boundary)
-        cf.addRow(_("Close gaps"), self.gap)
-        form.addRow(self.color_options)
         sens_row = QtWidgets.QHBoxLayout()
         self.sens_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
         self.sens_slider.setRange(-100, 100)
@@ -134,14 +187,9 @@ class WandPanel(QtWidgets.QWidget):
         self.hover = QtWidgets.QCheckBox(_("Hover preview"))
         self.hover.setToolTip(_("Show the object under the cursor before clicking"))
         self.hover.toggled.connect(lambda on: self._set("hover", on))
-        self.sample = QtWidgets.QComboBox()
-        self.sample.addItem(_("All visible layers"), "merged")
-        self.sample.addItem(_("Active layer"), "layer")
-        self.sample.currentIndexChanged.connect(lambda i: self._set("sample", self.sample.itemData(i)))
-        form.addRow(_("Sample"), self.sample)
         outer.addLayout(form)
 
-        preview = _Collapsible(_("Preview"), True)
+        preview = _Collapsible(_("Preview"), False)
         self.hover_delay = _spin(0, 2000, 10, 0, "ms")
         self.hover_opacity = _spin(0, 100, 5, 0, "%")
         preview.form.addRow(self.hover)
@@ -151,7 +199,7 @@ class WandPanel(QtWidgets.QWidget):
             getattr(self, key).valueChanged.connect(lambda v, k=key: self._set(k, int(v)))
 
         # select by description
-        desc = _Collapsible(_("Select by description"), True)
+        desc = _Collapsible(_("Select by description"), False)
         row = QtWidgets.QHBoxLayout()
         self.text = QtWidgets.QLineEdit()
         self.text.setPlaceholderText(_("e.g. person, sky, red car (English)"))
@@ -211,15 +259,13 @@ class WandPanel(QtWidgets.QWidget):
         self.b_cancel.clicked.connect(self.tool.cancel)
 
         # refinement
-        ref = _Collapsible(_("Refinement"), True)
-        self.antialias = QtWidgets.QCheckBox(_("Antialiasing"))
-        self.grow = _spin(-200, 200, 1, 1, _("px"))
+        ref = _Collapsible(_("Advanced adjustments"), False)
+        self._last_stop = 64
         self.dark_stop = _spin(0, 255, 1, 0)
         self.dark_stop.setSpecialValueText(_("Off"))
         self.dark_stop.setToolTip(_("When growing, stop at pixels this dark or darker (1–255)"))
         self.dark_stop.valueChanged.connect(lambda v: self._set_post("dark_stop", int(v)))
-        self.grow.valueChanged.connect(lambda v: self.dark_stop.setEnabled(v > 0))
-        self.feather = _spin(0, 200, 1, 1, _("px"))
+        self.grow.valueChanged.connect(self._enable_stop)
         self.smooth = _spin(0, 64, 1, 1, _("px"))
         self.hole_limit = _spin(0, 100_000_000, 16, 0, _("px") + "²")
         self.hole_limit.setSpecialValueText(_("All holes"))
@@ -227,10 +273,7 @@ class WandPanel(QtWidgets.QWidget):
         self.min_island = _spin(0, 1_000_000, 16, 0, _("px") + "²")
         self.edge_refine = _spin(0, 64, 1, 0, _("px"))
         self.edge_refine.setToolTip(_("Follow fine edges (hair, fur) of the image"))
-        ref.form.addRow(self.antialias)
-        ref.form.addRow(_("Grow / shrink"), self.grow)
         ref.form.addRow(_("Stop at dark lines"), self.dark_stop)
-        ref.form.addRow(_("Feather"), self.feather)
         ref.form.addRow(_("Smooth"), self.smooth)
         ref.form.addRow(self.fill_holes)
         ref.form.addRow(_("Max. hole area"), self.hole_limit)
@@ -300,15 +343,22 @@ class WandPanel(QtWidgets.QWidget):
             for key in ("mode", "operation"):
                 combo = getattr(self, key)
                 combo.setCurrentIndex(max(0, combo.findData(c.get(key))))
-            for key in ("tolerance", "spread", "gap", "dark_stop", "smooth", "hole_limit", "hover_delay", "hover_opacity"):
+            self.tolerance.setValue(max(1, round(c.get("tolerance") * 100 / 255)))
+            for key in ("spread", "gap", "dark_stop", "smooth", "hole_limit", "hover_delay", "hover_opacity"):
                 getattr(self, key).setValue(c.get(key))
             self.limit_selection.setChecked(c.get("limit_selection"))
             self.contiguous.setChecked(c.get("contiguous"))
             self.hole_limit.setEnabled(c.get("fill_holes"))
-            self.dark_stop.setEnabled(c.get("grow") > 0)
+            if c.get("dark_stop"):
+                self._last_stop = c.get("dark_stop")
+            self.stop_button.setChecked(c.get("dark_stop") > 0)
+            self._enable_stop(c.get("grow"))
             self._mode_controls()
             self.hover.setChecked(c.get("hover"))
             self.sample.setCurrentIndex(max(0, self.sample.findData(c.get("sample"))))
+            self.labels.setVisible(c.get("sample") == "labels")
+            for i, b in enumerate(self.swatches):
+                b.setChecked(str(i) in c.get("labels").split(","))
             self.score.setValue(int(round(c.get("min_score") * 100)))
             self.score_value.setText(f"{c.get('min_score'):.2f}")
             self.antialias.setChecked(c.get("antialias"))
@@ -366,16 +416,24 @@ class WandPanel(QtWidgets.QWidget):
         self.sens_slider.setEnabled(mode == "object")
         self.hover_delay.setEnabled(self.config.get("hover"))
         self.hover_opacity.setEnabled(self.config.get("hover"))
-        for widget in (self.boundary, self.gap, self.spread):
-            visible = mode == ("boundary" if widget is not self.spread else "color")
-            self.color_options.layout().labelForField(widget).setVisible(visible)
-            widget.setVisible(visible)
+        self.boundary.setVisible(mode == "boundary")
         self.contiguous.setVisible(mode == "color")
         color = QtGui.QColor(self.config.get("boundary"))
         self.boundary.setText(color.name().upper())
         swatch = QtGui.QPixmap(16, 16)
         swatch.fill(color)
         self.boundary.setIcon(QtGui.QIcon(swatch))
+
+    def _labels_changed(self):
+        selected = [str(i) for i, b in enumerate(self.swatches) if b.isChecked()]
+        self._set("labels", ",".join(selected))
+
+    def _toggle_stop(self, on):
+        self._set_post("dark_stop", self._last_stop if on else 0)
+
+    def _enable_stop(self, value):
+        self.stop_button.setEnabled(value > 0)
+        self.dark_stop.setEnabled(value > 0)
 
     def _choose_boundary(self):
         color = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.config.get("boundary")), self, _("Boundary color"))
@@ -384,7 +442,7 @@ class WandPanel(QtWidgets.QWidget):
 
     def _reset(self):
         # Keep paths, runtime settings, and the current selection intact.
-        keys = ("operation", "mode", "sample", "limit_selection", "contiguous", "boundary", "tolerance",
+        keys = ("operation", "mode", "sample", "labels", "limit_selection", "contiguous", "boundary", "tolerance",
                 "spread", "gap", "dark_stop", "hover", "hover_delay", "hover_opacity", "antialias", "grow", "feather",
                 "smooth", "edge_refine", "fill_holes", "hole_limit", "min_island")
         changed_source = self.config.get("sample") != DEFAULTS["sample"]
@@ -402,7 +460,7 @@ class WandPanel(QtWidgets.QWidget):
         if self._updating:
             return
         self.config.set(key, value)
-        if key in ("sample", "max_side"):
+        if key in ("sample", "labels", "max_side"):
             self.tool.source_changed()
         elif key in ("operation", "mode", "hover", "hover_delay", "hover_opacity"):
             self.tool._clear_hover()

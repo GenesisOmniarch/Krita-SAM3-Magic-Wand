@@ -307,7 +307,7 @@ def test_docker_panel(rig):
     rig.settle()
     assert rig.config.get("fill_holes") is True
     panel.text.setText("blue")
-    panel.text_op.setCurrentIndex(1)  # add
+    panel.text_op.setCurrentIndex(panel.text_op.findData("add"))
     panel.text_go.click()
     rig.settle()
     m = rig.sel()

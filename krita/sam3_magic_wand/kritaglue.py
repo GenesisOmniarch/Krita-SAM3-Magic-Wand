@@ -133,7 +133,7 @@ _slow_signature_docs: set = set()  # ... is fingerprinted from Krita's cached la
 STRIP_ROWS = 1024  # rows read at a time when a large image is down-scaled
 
 
-def image_signature(doc, merged: bool) -> str:
+def image_signature(doc, merged: bool, labels=None) -> str:
     """Cheap fingerprint of what the model would see (a small thumbnail):
     when it changes, the image is captured and sent again.
 
@@ -158,6 +158,8 @@ def image_signature(doc, merged: bool) -> str:
         log.debug("thumbnail failed: %s", exc)
         crc = 0
         src = key
+    if labels is not None:
+        src += ":" + str(sorted(labels)) + ":" + str(_label_tree(doc.rootNode()))
     return f"{src}:{doc.width()}x{doc.height()}:{crc:08x}"
 
 
@@ -205,12 +207,50 @@ def _layer_strip_reader(node, W: int, gray: bool):
     return lambda y, n: QImage(bytes(node.projectionPixelData(0, y, W, n)), W, n, W * 4, QImage.Format.Format_ARGB32).copy()
 
 
-def capture_image(doc, merged: bool, max_side: int):
+def _label_tree(group):
+    return [(n.uniqueId().toString(), n.colorLabel(), n.visible(),
+             _label_tree(n) if n.type() == "grouplayer" else None)
+            for n in group.childNodes() if n.type().endswith("layer")]
+
+
+def _filter_layers(group, labels):
+    """Keep matching layers and ancestor groups, leaving attached masks intact."""
+    found = False
+    for node in group.childNodes():
+        if not node.type().endswith("layer") or not node.visible():
+            continue
+        keep = node.colorLabel() in labels
+        if not keep and node.type() == "grouplayer":
+            keep = _filter_layers(node, labels)
+        if not keep:
+            node.setVisible(False)
+        found |= keep
+    return found
+
+
+def capture_image(doc, merged: bool, max_side: int, labels=None):
     """Pixels for the model -> ``(params, payload)`` for the ``add_image`` call.
 
     ``merged``: what is visible (all layers); otherwise the active layer.
     Images larger than ``max_side`` are down-scaled (SAM works at ~1k px
     internally; results are still produced at full resolution)."""
+    if labels is not None:
+        # Use Krita's compositor on a private copy, never toggle the user's
+        # layers or add undo entries. Only built when this reference changes.
+        from .i18n import _
+        copy = doc.clone()
+        if copy is None:
+            raise ValueError(_("Could not copy layers"))
+        try:
+            copy.setBatchmode(True)
+            if not _filter_layers(copy.rootNode(), labels):
+                raise ValueError(_("No visible layers match the color labels"))
+            copy.refreshProjection()
+            copy.waitForDone()
+            return capture_image(copy, True, max_side)
+        finally:
+            copy.setModified(False)
+            copy.close()
     W, H = int(doc.width()), int(doc.height())
     if W <= 0 or H <= 0:
         raise ValueError("empty document")

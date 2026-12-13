@@ -7,6 +7,8 @@ import os
 import sys
 
 GROUP = "sam3_magic_wand"
+# KisSelectionTags.h enum values differ from the visual button order.
+ACTIONS = ("replace", "add", "subtract", "intersect", "xor")
 
 DEFAULTS = {
     # engine
@@ -32,7 +34,8 @@ DEFAULTS = {
     "hole_limit": 0.0,
     "sensitivity": 0.0,  # -1 .. +1, default for new objects
     "hover": True,
-    "sample": "merged",  # "merged" | "layer"
+    "sample": "merged",  # "merged" | "layer" | "labels"
+    "labels": "",
     "min_score": 0.5,
     # refinement (pixels of the real image)
     "antialias": True,
@@ -60,9 +63,16 @@ class _KritaStore:
         self.k = krita
 
     def read(self, key, default):
+        if key == "operation":
+            index = self.k.readSetting("KisToolSelectBase", "selectionAction", "")
+            if index in ("0", "1", "2", "3", "4"):
+                return ACTIONS[int(index)]
         return self.k.readSetting(GROUP, key, default)
 
     def write(self, key, value):
+        if key == "operation" and value in ACTIONS:
+            self.k.writeSetting("KisToolSelectBase", "selectionAction", str(ACTIONS.index(value)))
+            return
         self.k.writeSetting(GROUP, key, value)
 
 
@@ -109,6 +119,9 @@ class Config:
 
     def __getitem__(self, key):
         return self.get(key)
+
+    def reload_action(self):
+        self._cache.pop("operation", None)
 
     def post_params(self) -> dict:
         return {

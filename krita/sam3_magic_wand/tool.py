@@ -182,6 +182,8 @@ class MagicWandTool(QObject):
         self.set_active(not self.active)
 
     def _activate(self) -> None:
+        self.config.reload_action()
+        self.optionsChanged.emit()
         self.active = True
         self._held_keys.clear()
         app = QtWidgets.QApplication.instance()
@@ -918,12 +920,18 @@ class MagicWandTool(QObject):
         if doc is None:
             return None
         merged = self.config.get("sample") != "layer"
-        sig = kg.image_signature(doc, merged)
+        labels = None
+        if self.config.get("sample") == "labels":
+            labels = {int(v) for v in self.config.get("labels").split(",") if v.isdigit()}
+            if not labels:
+                self._flash(_("Choose a color label"), "info")
+                return None
+        sig = kg.image_signature(doc, merged, labels)
         if self.image is not None and self.image.sig == sig:
             self._ensure_image_sent(self.image)
             return self.image
         try:
-            params, payload = kg.capture_image(doc, merged, int(self.config.get("max_side")))
+            params, payload = kg.capture_image(doc, merged, int(self.config.get("max_side")), labels)
         except Exception as exc:
             log.exception("capturing the image failed")
             self._flash(str(exc), "error")
