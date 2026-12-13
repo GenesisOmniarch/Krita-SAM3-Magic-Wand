@@ -1,5 +1,7 @@
 # Krita SAM3 Magic Wand
 
+**[最新版のリリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest)** · [一式 ZIP をダウンロード（v2.0.0）](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/download/v2.0.0/SAM3MagicWand-2.0.0.zip) · [全リリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases) · [モデルの入手先](https://huggingface.co/facebook/sam3.1)
+
 **SAM 3.1(`sam3.1_multiplex.pt`)で動く、Krita 用の「物体がわかる」マジックワンド**
 
 Krita の自動選択ツール(マジックワンド)と同じように **キャンバスを直接クリックするだけ** で選択範囲を作れます。
@@ -10,6 +12,89 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 - サーバーは立ち上げません。HTTP もポート待ち受けもありません(下の「仕組み」参照)。
 
 ---
+
+## はじめに（Windows）
+
+初回は **プラグインとエンジンの一式 ZIP** と **モデルファイル `sam3.1_multiplex.pt`** の両方が必要です。モデルは ZIP に含まれていません。
+
+動作環境は Krita 5.2 以降（Windows 公式インストーラー版を想定）、NVIDIA GPU（CUDA 12.6 以上）、Krita とは別にインストールした Python 3.12 以上です。Python 3.12 は `winget install Python.Python.3.12` で導入できます。
+
+### 1. 一式 ZIP を展開する
+
+[最新リリースの **Assets**](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) から `SAM3MagicWand-<版>.zip` をダウンロードし、右クリックして「すべて展開」を選びます。展開先に `install_windows.bat` があることを確認してください。
+
+- **初回インストール**には [SAM3MagicWand-2.0.0.zip](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/download/v2.0.0/SAM3MagicWand-2.0.0.zip)（v2.0.0）などの一式を使います。
+- `-krita-plugin.zip` はプラグインのみの更新用です。`Source code (zip)` は開発用のソースコードです。
+- `SHA256SUMS.txt` には配布 ZIP のチェックサムが記載されています。
+
+### 2. モデルをダウンロードして配置する
+
+1. Hugging Face にログインし、[facebook/sam3.1](https://huggingface.co/facebook/sam3.1) で利用条件を確認してアクセスを申請します。
+2. アクセスが許可されたら、[ファイル一覧](https://huggingface.co/facebook/sam3.1/tree/main) から **`sam3.1_multiplex.pt`** をダウンロードします。
+3. **Win + R** を押し、`%LOCALAPPDATA%` を入力して Enter を押します。開いたフォルダー内に `SAM3MagicWand`、その中に `models` を作ります。すでにあるフォルダーはそのまま使えます。
+4. `models` の直下に、ダウンロードしたファイルを名前を変えずに置きます。
+
+**配置後のフルパス**
+
+```text
+%LOCALAPPDATA%\SAM3MagicWand\models\sam3.1_multiplex.pt
+```
+
+ユーザー名が `sora` の場合の例は `C:\Users\sora\AppData\Local\SAM3MagicWand\models\sam3.1_multiplex.pt` です。ZIP の展開先や Krita の `pykrita` フォルダーにモデルを置く必要はありません。
+
+### 3. セットアップを実行する
+
+Krita を閉じ、手順 1 で展開した **`install_windows.bat` をダブルクリック**します。手順 2 の場所にモデルがあれば引数は不要です。依存ライブラリのダウンロードには数 GB の通信が発生します。
+
+最後の診断で `checkpoint` 行にモデルのパスが表示され、**`READY`** と出れば準備完了です。`NOT READY` の場合は `NG` の行を確認してください。
+
+すでにセットアップを済ませ、後からモデルを置いた場合は、コマンドプロンプトで次の診断だけを再実行できます。
+
+```bat
+cd /d "%LOCALAPPDATA%\SAM3MagicWand"
+venv\Scripts\python.exe -m sam3_wand_engine --check
+```
+
+### 4. Krita で有効にして試す
+
+1. Krita を起動し、**設定 → Krita の設定 → Python プラグインマネージャー** で「SAM3 Magic Wand」を有効にして Krita を再起動します。
+2. 画像を開き、**設定 → ドッキングパネル → SAM3 マジックワンド** を表示します。
+3. 手順 2 の場所にモデルを置いた場合は「エンジン」の「チェックポイント」を空欄のままにします。**「マジックワンド: オフ」** を押してオンにします。
+4. 初回はモデルの読み込みに数十秒かかります。画像内の物体をクリックし、輪郭に沿って選択範囲が表示されたら Enter で確定します。
+
+### モデルの配置方法を選ぶ（任意）
+
+次のいずれかを選ぶと、手順 2 のフォルダー作成と手動コピーを省けます。
+
+| 目的 | 手順 |
+|---|---|
+| D ドライブなどに置いたまま使う | `install_windows.bat` を実行します。診断で `checkpoint` だけが `NG` なら手順 4 に進み、オンにする前に **エンジン → チェックポイント** に `D:\AI Models\sam3.1_multiplex.pt` のようにファイルまで含めたパスを入力し、Enter を押します。すでに起動中なら「エンジン再起動」を押します。 |
+| 既存のモデルを標準の場所にコピーする | 展開先でコマンドプロンプトを開き、`install_windows.bat -Checkpoint "D:\AI Models\sam3.1_multiplex.pt"` を実行します。パスは実際の保存先に置き換えてください。 |
+| セットアップ中に自動ダウンロードする | Hugging Face でアクセス許可を取得し、`hf auth login` でログインしてから、展開先で `install_windows.bat -Download` を実行します。 |
+
+### セットアップの詳細
+
+- `%LOCALAPPDATA%\SAM3MagicWand\venv` に Python 仮想環境を作成し、PyTorch（CUDA 版、既定は `cu128`）、SAM 3、`triton-windows`、同梱のエンジンなどをインストールします。CUDA 版は `install_windows.bat -Cuda cu126` などで変更できます。
+- プラグインは `%APPDATA%\krita\pykrita\` にコピーされます。
+- GPU がない環境で UI を試すには `install_windows.bat -Mock` を実行し、パネルの「エンジン」で「モデル無しのテストエンジン (色ベース)」をオンにします。
+
+### Git からインストールする場合（Windows）
+
+```powershell
+git clone https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand.git
+cd Krita-SAM3-Magic-Wand
+powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Checkpoint D:\path\to\sam3.1_multiplex.pt
+```
+
+## Linux でのインストール
+
+一式 ZIP を展開し、展開先で次のコマンドを実行します。モデルのパスは実際の保存先に置き換えてください。
+
+```bash
+bash scripts/setup_linux.sh --checkpoint "/path/to/sam3.1_multiplex.pt"
+```
+
+既定のコピー先は `~/.local/share/sam3-magic-wand/models/sam3.1_multiplex.pt`、仮想環境は `~/.local/share/sam3-magic-wand/venv/`、プラグインは `~/.local/share/krita/pykrita/` です。`XDG_DATA_HOME` を設定している場合は `~/.local/share` の部分がその値に変わります。
 
 ## 標準マジックワンドとの違い
 
@@ -51,75 +136,6 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 オンにすると Krita 側のアクティブツールは標準のマジックワンドに切り替わり(カーソルもワンド)、
 ツールボックスや他のツールのショートカットで別のツールを選ぶと自動でオフになります。
 
-## 必要なもの
-
-- Krita **5.2 以降**(座標変換 API `View.flakeToCanvasTransform()` を使用)。Windows 版の公式インストーラ版で想定。
-- NVIDIA GPU(CUDA 12.6 以上)。SAM 3.1 は CUDA 必須です。
-- Python **3.12 以上**(エンジン用。Krita 同梱の Python とは別に入れます。例: `winget install Python.Python.3.12`)
-- チェックポイント `sam3.1_multiplex.pt`([Hugging Face facebook/sam3.1](https://huggingface.co/facebook/sam3.1) で利用規約に同意して入手)
-
-## ダウンロード
-
-[Releases](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) から入手します。
-
-| ファイル | 内容 | 使う場面 |
-|---|---|---|
-| `SAM3MagicWand-<版>.zip` | プラグイン + エンジン + セットアップスクリプト一式 | **初めてのインストール(推奨)** |
-| `SAM3MagicWand-<版>-krita-plugin.zip` | Krita プラグインのみ | Krita の「ファイルからプラグインをインポート」で入れる / プラグインだけ更新する |
-| `SHA256SUMS.txt` | 上記のチェックサム | 改ざん・破損の確認 |
-
-プラグインのみの zip だけでは動きません(推論用のエンジンと Python 環境が別に必要です)。初回は一式の zip を使ってください。
-
-## インストール(Windows)
-
-1. `SAM3MagicWand-<版>.zip` を任意の場所に展開します。
-2. チェックポイント `sam3.1_multiplex.pt` を用意します(上の「必要なもの」参照)。
-3. 展開したフォルダの **`install_windows.bat` をダブルクリック**します。チェックポイントの場所を指定する場合や
-   ダウンロードさせる場合は、コマンドプロンプトから次のように実行します。
-
-   ```bat
-   install_windows.bat -Checkpoint D:\path\to\sam3.1_multiplex.pt
-   install_windows.bat -Download
-   ```
-
-   (PowerShell から直接実行する場合: `powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Checkpoint ...`)
-
-   `-Download` は Hugging Face からダウンロードします(事前に利用規約への同意と `hf auth login` が必要)。
-   どちらも付けなかった場合は、後から `%LOCALAPPDATA%\SAM3MagicWand\models\sam3.1_multiplex.pt` に置けば使えます。
-
-   セットアップは次を行います(PyTorch などのダウンロードで数 GB・十数分かかります)。
-
-   1. `%LOCALAPPDATA%\SAM3MagicWand\venv` に Python 3.12 の venv を作り、PyTorch(CUDA 版、既定 `cu128`。
-      `-Cuda cu126` などで変更可)、SAM 3(facebookresearch/sam3)、PyTorch の版に合わせた `triton-windows` などと、
-      同梱の `engine` をインストール
-   2. プラグインを `%APPDATA%\krita\pykrita\` にコピー
-   3. チェックポイントを `%LOCALAPPDATA%\SAM3MagicWand\models\` に配置
-   4. `python -m sam3_wand_engine --check` で GPU・依存関係・チェックポイントを診断(最後に `READY` と出れば準備完了)
-
-4. Krita で:
-   1. **設定 > Krita の設定 > Python プラグインマネージャー** で「SAM3 Magic Wand」を有効にし、Krita を再起動
-   2. **設定 > ドッキングパネル > SAM3 マジックワンド** で Docker を表示
-   3. Docker の「マジックワンド: オフ」ボタン(またはメニューのアクション)でオン
-
-初回オン時にエンジンが起動し SAM 3.1 を読み込みます(数十秒。キャンバス上に進捗が出ます)。
-モデルは Krita を終了するまで GPU に常駐するので、2 回目以降はすぐ使えます。
-
-GPU が無い環境で UI だけ試すには `install_windows.bat -Mock` でインストールし、Docker の「エンジン」欄で
-「モデル無しのテストエンジン (色ベース)」をオンにします。
-
-### git clone から入れる場合
-
-```powershell
-git clone https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand.git
-cd Krita-SAM3-Magic-Wand
-powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Checkpoint D:\path\to\sam3.1_multiplex.pt
-```
-
-### Linux
-
-一式の zip を展開(または git clone)して `scripts/setup_linux.sh --checkpoint /path/to/sam3.1_multiplex.pt` を実行します
-(プラグインは `~/.local/share/krita/pykrita/`、venv は `~/.local/share/sam3-magic-wand/`)。
-
 ## 更新
 
 - **プラグインだけ更新する**: Krita の **ツール > スクリプト > Import Python Plugin from File…**
@@ -139,7 +155,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Checkpoint D
 | 症状 | 対処 |
 |---|---|
 | 「エンジン用の Python が見つかりません」 | セットアップが完了していません。`install_windows.bat` を実行するか、Docker の「エンジン」欄で Python のパスを指定 |
-| 「エンジンエラー」 | Docker の「ログを表示」(`%LOCALAPPDATA%\SAM3MagicWand\engine.log`)を確認。`%LOCALAPPDATA%\SAM3MagicWand\venv\Scripts\python.exe -m sam3_wand_engine --check` で診断 |
+| 「エンジンエラー」 | Docker の「ログを表示」(`%LOCALAPPDATA%\SAM3MagicWand\engine.log`)を確認。手順 3 のコマンドで診断 |
 | チェックポイントが見つからない | `%LOCALAPPDATA%\SAM3MagicWand\models\sam3.1_multiplex.pt` に置くか、Docker の「エンジン」欄で指定 |
 | GPU メモリ不足 | Docker の「エンジン」欄で画像の最大辺を下げる / 追加引数に `--max-images 1` |
 | 「セグメント中…」のまま進まない | Docker の「エンジン再起動」 |
