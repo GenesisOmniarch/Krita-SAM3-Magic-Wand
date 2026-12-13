@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the release archives into ``dist/``.
 
-* ``SAM3MagicWand-<version>-krita-plugin.zip`` - the Krita plug-in alone, in
+* ``SAM3MagicWand-<version>-krita-plugin.zip`` - plug-in and matching worker code in
   the layout Krita's *Tools > Scripts > Import Python Plugin from File...*
   expects (``sam3_magic_wand.desktop`` + ``sam3_magic_wand/``, with explicit
   directory entries, which the importer looks for).
@@ -99,6 +99,9 @@ def build_plugin(out: str, ver: str) -> str:
     z = Zip(path)
     z.add(os.path.join(ROOT, "krita", f"{PLUGIN}.desktop"), f"{PLUGIN}.desktop")
     z.add_tree(os.path.join(ROOT, "krita", PLUGIN), PLUGIN)
+    # Krita imports only files below the desktop entry's module directory.
+    # Ship the worker there, without copying Python, dependencies or weights.
+    z.add_tree(os.path.join(ROOT, "engine", "sam3_wand_engine"), f"{PLUGIN}/_engine/sam3_wand_engine")
     z.close()
     return path
 

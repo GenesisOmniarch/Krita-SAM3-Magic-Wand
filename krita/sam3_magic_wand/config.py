@@ -186,6 +186,13 @@ def clean_environment(engine_path: str = "") -> dict:
         parts = env.get("PATH", "").split(os.pathsep)
         keep = [p for p in parts if p and not any(os.path.normcase(os.path.abspath(p)).startswith(k + os.sep) for k in krita_dirs if len(k) > 3)]
         env["PATH"] = os.pathsep.join(keep)
+    # The importable ZIP carries its matching code. Only the worker process
+    # sees this path, ahead of the old package in the existing virtualenv.
+    # A developer checkout can still override it explicitly.
+    if not engine_path:
+        bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_engine")
+        if os.path.isfile(os.path.join(bundled, "sam3_wand_engine", "__main__.py")):
+            engine_path = bundled
     if engine_path:
         env["PYTHONPATH"] = engine_path
     env["PYTHONUNBUFFERED"] = "1"

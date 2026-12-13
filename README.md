@@ -13,7 +13,17 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 
 ---
 
-## はじめに（Windows）
+## 更新する場合（Windows・Linux）
+
+**すでに SAM3 で選択できている場合は、プラグイン版 ZIP だけで更新できます。** BAT の実行、Python 環境の再セットアップ、モデルの再ダウンロードは不要です。
+
+1. [最新リリースの Assets](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) から、末尾が **`-krita-plugin.zip`** のファイルをダウンロードします。ZIP は展開しません。
+2. Krita の **ツール → スクリプト → ファイルから Python プラグインをインポート**（Import Python Plugin from File…）で、その ZIP を選びます。
+3. 上書きを許可して Krita を再起動し、選択ツールの「星と 3」を押します。
+
+v2.1.1 以降のプラグイン版は選択処理を行うエンジンのコードも含みます。既存の Python、PyTorch、SAM 3、モデルを使い、Krita からの起動時に同梱コードを優先します。v2.0.2 から直接更新できます。
+
+## 初回セットアップ（Windows）
 
 > **NumPy と SciPy の競合が出た場合（v2.0.1 以前）**
 >
@@ -30,7 +40,7 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 [最新リリースの **Assets**](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) から `SAM3MagicWand-<版>.zip` をダウンロードし、右クリックして「すべて展開」を選びます。展開先に `install_windows.bat` があることを確認してください。
 
 - **初回インストール**には、プラグインとエンジンが両方入った一式 ZIP（v2.0.2 以降）を使います。
-- `-krita-plugin.zip` はプラグインのみの更新用です。`Source code (zip)` は開発用のソースコードです。
+- `-krita-plugin.zip` はセットアップ済みの環境を更新するためのファイルです。`Source code (zip)` は開発用のソースコードです。
 - `SHA256SUMS.txt` には配布 ZIP のチェックサムが記載されています。
 
 ### 2. モデルをダウンロードして配置する
@@ -147,16 +157,6 @@ bash scripts/setup_linux.sh --checkpoint "/path/to/sam3.1_multiplex.pt"
 選択ツールの **SAM3** にカーソルを合わせると「SAM3 マジックワンド」と表示されます。別のツールを選ぶと SAM3 が解除されます。
 v2.0.2 から「ツール → スクリプト」のオン・オフメニューとドッキングパネルの切り替えボタンを削除しました。
 
-## 更新
-
-v2.1.0 への更新ではエンジンも更新してください。既存のモデルはそのまま使えます。
-
-- **プラグインだけ更新する**: Krita の **ツール > スクリプト > Import Python Plugin from File…**
-  (日本語 UI では同じ位置の「ファイルから Python プラグインをインポート」)で `SAM3MagicWand-<版>-krita-plugin.zip` を選び、
-  上書きを確認して Krita を再起動します。または一式の zip を展開して `install_windows.bat -PluginOnly`。
-- **エンジンも更新する**: 新しい一式の zip を展開して `install_windows.bat` をもう一度実行します
-  (既存の venv とチェックポイントはそのまま使われます)。
-
 ## アンインストール
 
 1. Krita の Python プラグインマネージャーで無効にし、Krita を終了
@@ -167,7 +167,7 @@ v2.1.0 への更新ではエンジンも更新してください。既存のモ�
 
 | 症状 | 対処 |
 |---|---|
-| 初回クリックで `offload_state_to_cpu` エラー | v2.0.1 で修正済みです。最新の一式 ZIP でエンジンも更新してください。 |
+| 初回クリックで `offload_state_to_cpu` エラー | 最新のプラグイン版 ZIP をインポートして Krita を再起動してください。 |
 | 「エンジン用の Python が見つかりません」 | セットアップが完了していません。`install_windows.bat` を実行するか、Docker の「エンジン」欄で Python のパスを指定 |
 | 「エンジンエラー」 | Docker の「ログを表示」(`%LOCALAPPDATA%\SAM3MagicWand\engine.log`)を確認。手順 3 のコマンドで診断 |
 | チェックポイントが見つからない | `%LOCALAPPDATA%\SAM3MagicWand\models\sam3.1_multiplex.pt` に置くか、Docker の「エンジン」欄で指定 |
