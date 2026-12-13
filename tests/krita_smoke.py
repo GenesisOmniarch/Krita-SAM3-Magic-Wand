@@ -247,7 +247,11 @@ def check_toolbox():
         QTest.qWait(300)
         print("Canvas cursor is the wand", same_cursor(tool.canvas.cursor(), wand_cursor(tool._hover_mods_op)),
               tool.canvas.cursor().shape(), not wand_cursor().pixmap().isNull(), flush=True)
-        print("Dark pixels of another tool's outline", stray_dark_pixels("outline"), flush=True)
+        assert ":/tool_contiguous_selection_cursor.png" in names, names  # Krita's own wand cursor
+        assert same_cursor(tool.canvas.cursor(), wand_cursor(tool._hover_mods_op))
+        stray = stray_dark_pixels("outline")
+        print("Dark pixels of another tool's outline", stray, flush=True)
+        assert stray == 0, stray
         for action in ("intersect", "subtract", "replace"):
             if action != "intersect":
                 tool.finish()
@@ -330,6 +334,7 @@ def check_toolbox():
         print("SAM3 Tool Options visible", panel.size(), flush=True)
         assert not wand or (not wand.isVisible() and not wand.isChecked())
         assert tool.active and button.isChecked() and not native.isChecked()
+        assert same_cursor(tool.canvas.cursor(), wand_cursor(tool._hover_mods_op))
         QTest.mouseClick(native, QtCore.Qt.MouseButton.LeftButton)
         QTest.qWait(100)
         assert options.widget() is original and not original.isHidden()
