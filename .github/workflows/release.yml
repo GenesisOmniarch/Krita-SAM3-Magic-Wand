@@ -1,16 +1,7 @@
-# Builds the release zips (scripts/build_release.py) and publishes them as a
-# GitHub release.  Start it either by pushing a tag (git tag v2.0.0 && git push
-# origin v2.0.0) or from the Actions tab: "Release" > "Run workflow".
-name: Release
-
+name: Release v2.0.1
 on:
   push:
-    tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag, e.g. v2.0.0 (created on the selected branch if it does not exist)"
-        required: true
+    branches: ["release/v2.0.1"]
 
 permissions:
   contents: write
@@ -19,9 +10,11 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      TAG: v2.0.1
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: bea3509c89dd6693c5b1ef36b4610578d621e1ab
 
       - uses: actions/setup-python@v5
         with:
@@ -48,7 +41,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="docs/release-notes/$TAG.md"
-          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## 更新方法
+          Krita を終了し、下の **SAM3MagicWand-2.0.1.zip** を展開して `install_windows.bat` を実行してください。既存のモデルはそのまま使えます。今回の修正にはエンジンの更新が必要です。プラグインのみの ZIP ではエラーは解消しません。
+          
+          ## 変更点
+          - 初回の画像処理で `offload_state_to_cpu` が原因の TypeError が発生する問題を修正しました。
+          - ツールボックスに **SAM3** ボタンを追加しました。標準のマジックワンドは引き続き使えます。別のツールを選ぶと SAM3 が解除されるため、メニューからの切り替えは不要です。
+          
+          初めて使う場合は [README の導入手順](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand#readme) を参照してください。モデルは別途ダウンロードが必要です。
+          NOTES
           gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt \
-            --title "SAM3 Magic Wand $TAG" --target "$GITHUB_SHA" "$@"
+            --title "SAM3 Magic Wand $TAG" --target "bea3509c89dd6693c5b1ef36b4610578d621e1ab" --notes-file "$RUNNER_TEMP/notes.md"
