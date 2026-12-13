@@ -87,10 +87,10 @@ jobs:
       - name: Fetch the latest Krita 6 AppImage
         run: |
           base=https://download.kde.org/stable/krita
-          ver=$(curl -fsSL "$base/" | grep -oE 'href="6\.[0-9]+\.[0-9]+/"' | grep -oE '6\.[0-9]+\.[0-9]+' | sort -V | tail -1)
-          file=$(curl -fsSL "$base/$ver/" | grep -oE 'krita-6[0-9.]*-x86_64\.AppImage' | head -1)
+          ver=$(curl -fsSL --retry 6 --retry-all-errors --connect-timeout 20 "$base/" | grep -oE 'href="6\.[0-9]+\.[0-9]+/"' | grep -oE '6\.[0-9]+\.[0-9]+' | sort -V | tail -1)
+          file=$(curl -fsSL --retry 6 --retry-all-errors --connect-timeout 20 "$base/$ver/" | grep -oE 'krita-6[0-9.]*-x86_64\.AppImage' | head -1)
           echo "Krita $ver: $file"
-          curl -fsSL -o krita.AppImage "$base/$ver/$file"
+          curl -fsSL --retry 6 --retry-all-errors --connect-timeout 20 -o krita.AppImage "$base/$ver/$file"
           chmod +x krita.AppImage
           ./krita.AppImage --appimage-extract > /dev/null
       - name: Click inside Krita 6
