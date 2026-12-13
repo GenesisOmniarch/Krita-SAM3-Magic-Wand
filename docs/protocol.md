@@ -74,8 +74,12 @@ first click / frees the image.
 For colour selection, use `type: "color"` or `type: "boundary"` with the same
 points and optional box. A box seeds its centre and clips the colour search.
 `tolerance` (0–255) is the largest allowed RGB channel difference.
-`contiguous` and `spread` (0–100) apply to colour matches. Boundary mode takes
-`boundary` (#RRGGBB) and `gap` (0–64 full-resolution pixels).
+The UI scales threshold from 1–100 to that byte range. Both modes support
+`spread` (0–100) and `gap` (0–64 full-resolution pixels). Colour mode also
+takes `contiguous`, and boundary mode takes `boundary` (#RRGGBB).
+With `selection_boundary` enabled and a nonempty initial selection, the request
+payload is a row-major uint8 mask at the captured image resolution. Zeroes
+block propagation. An empty payload leaves propagation unrestricted.
 The optional `post.dark_stop` (1–255, 0 disables) limits positive growth by luminance.
 
 Alternatively, use a concept object:
