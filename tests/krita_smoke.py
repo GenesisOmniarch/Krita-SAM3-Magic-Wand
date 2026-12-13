@@ -107,6 +107,36 @@ def check_toolbox():
             sel.setPixelData(QtCore.QByteArray(b"\xff" * (60 * 60)), 20, 20, 60, 60)
             return sel
 
+        def diagnose(name):
+            import base64
+            from sam3_magic_wand import config as cfg
+            print("DIAG overlay", tool.overlay and (tool.overlay.isVisible(), tool.overlay.geometry(),
+                  tool.overlay.testAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)), flush=True)
+            print("DIAG current node", doc.activeNode() and (doc.activeNode().name(), doc.activeNode().type()),
+                  flush=True)
+            print("DIAG later", ants_on_square_edge(), flush=True)
+            top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
+            pix = QtWidgets.QApplication.primaryScreen().grabWindow(0, top.x(), top.y(), tool.canvas.width(),
+                                                                    tool.canvas.height())
+            buf = QtCore.QBuffer()
+            buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+            pix.toImage().save(buf, "PNG")
+            data = base64.b64encode(bytes(buf.data())).decode()
+            for i in range(0, len(data), 4000):
+                print("IMG", name, "click", i // 4000, data[i:i + 4000], flush=True)
+            if tool.overlay is not None:
+                tool.overlay.hide()
+                print("DIAG overlay hidden", ants_on_square_edge(), flush=True)
+                tool.overlay.show()
+            tool.finish()
+            print("DIAG after finish", ants_on_square_edge(), flush=True)
+            kg.set_document_selection(doc, doc.selection().duplicate(), app)
+            print("DIAG re-set by helper", ants_on_square_edge(), flush=True)
+            try:
+                print("DIAG plugin.log\n" + open(os.path.join(cfg.data_dir(), "plugin.log")).read()[-4000:], flush=True)
+            except OSError as exc:
+                print("DIAG no plugin.log", exc, flush=True)
+
         native = Selection()
         native.select(20, 20, 60, 60, 255)
         controls = {}
@@ -150,6 +180,8 @@ def check_toolbox():
             # the selection must also be visible: Krita draws its marching ants
             ants = ants_on_square_edge()
             print("Marching ants pixels", action, ants, flush=True)
+            if ants <= 20:
+                diagnose(action)
             assert ants > 20, ants
         # A hand-like click while previews keep the engine busy, in both SAM3 modes.
         for mode in ("object", "similar"):
