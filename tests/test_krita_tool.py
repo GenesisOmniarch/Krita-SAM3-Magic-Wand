@@ -517,6 +517,10 @@ def test_toolbox_sam3_is_independent(rig, monkeypatch):
     rig.tool.set_active(False)
     assert native.isChecked() and not sam.isChecked()
     assert not rig.krita.triggered
+    assert sam in rig.tool.toolbox_buttons
+    sam.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    assert sam not in rig.tool.toolbox_buttons
 
 
 def test_options_modes_limits_and_refinement(rig):

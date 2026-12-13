@@ -1,5 +1,8 @@
 """A selectable SAM3 button in Krita's scrolling selection-tool grid."""
 
+from functools import partial
+from weakref import ref
+
 from .i18n import _
 from .icon import wand_icon
 from .kritaglue import SAM3_BUTTON_ID
@@ -141,6 +144,13 @@ class _SelectionButton(QtWidgets.QToolButton):
             self._options.restore()
 
 
+def _forget_button(buttons_ref, button_ref, *_):
+    # Qt can emit destroyed while Python is collecting the whole window.
+    buttons, button = buttons_ref(), button_ref()
+    if buttons is not None and button is not None:
+        buttons.discard(button)
+
+
 def schedule_install(main, tool):
     if main is None or main.findChild(QTimer, SAM3_BUTTON_ID + "_install") is not None:
         return
@@ -164,7 +174,7 @@ def schedule_install(main, tool):
             # wrapper can die, leaving an inert plain QToolButton behind.
             button = _SelectionButton(main, grid, section, tool)
             tool.toolbox_buttons.add(button)
-            button.destroyed.connect(lambda: tool.toolbox_buttons.discard(button))
+            button.destroyed.connect(partial(_forget_button, ref(tool.toolbox_buttons), ref(button)))
         timer.stop()
         timer.deleteLater()
 
