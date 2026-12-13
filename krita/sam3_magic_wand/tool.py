@@ -126,6 +126,7 @@ class MagicWandTool(QObject):
         self.config = config or Config()
         self.client = client or EngineClient(self.config, self)
         self._krita = krita
+        self.toolbox_buttons = set()
         self.active = False
         self.window = None
         self.view = None

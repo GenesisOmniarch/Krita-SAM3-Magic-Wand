@@ -21,6 +21,7 @@ def check_toolbox():
         buttons = win.findChildren(QtWidgets.QToolButton, "sam3_magic_wand_button")
         assert len(buttons) == 1, len(buttons)
         button = buttons[0]
+        assert button in get_tool().toolbox_buttons
         grid = native.parentWidget().parentWidget()
         assert button.parentWidget() is grid
         print("Selection tools", native.parentWidget().geometry(), "SAM3", button.geometry(), flush=True)

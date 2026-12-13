@@ -72,7 +72,8 @@ class _SelectionButton(QtWidgets.QToolButton):
             return (r.y(), x) if vertical else (x, r.y())
 
         last = max(buttons, key=order)
-        self.setIconSize(last.iconSize())
+        if self.iconSize() != last.iconSize():
+            self.setIconSize(last.iconSize())
         cell = QtCore.QRect(last.mapTo(grid, QtCore.QPoint()), last.size())
         dx = -cell.width() if rtl else cell.width()
         dy = cell.height()
@@ -151,7 +152,11 @@ def schedule_install(main, tool):
         if not any(grid.layout().itemAt(i).widget() is section for i in range(grid.layout().count())):
             return
         if grid.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID) is None:
-            _SelectionButton(grid, section, native, tool)
+            # Krita owns the C++ grid. Without a Python reference the SIP
+            # wrapper can die, leaving an inert plain QToolButton behind.
+            button = _SelectionButton(grid, section, native, tool)
+            tool.toolbox_buttons.add(button)
+            button.destroyed.connect(lambda: tool.toolbox_buttons.discard(button))
         timer.stop()
         timer.deleteLater()
 
