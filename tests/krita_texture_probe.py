@@ -67,7 +67,22 @@ def probe():
             faint = sum(1 for b in data if 0 < b < 64)
             print("PROBE", name, "pixels", n, "nonzero", nz, ">=128", full, "faint(1..63)", faint, flush=True)
 
-        for antialias in (True, False):
+        # the preview along a few neighbouring pixels: it must not jump around
+        for dx in range(0, 25, 5):
+            tool._hover = None
+            pt = xf.map(QtCore.QPointF(doc.width() * 0.3 + dx, doc.height() * 0.5)).toPoint()
+            _send(canvas, MM, pt + QtCore.QPoint(3, 0), NB, NB)
+            _wait(60)
+            _send(canvas, MM, pt, NB, NB)
+            for _ in range(400):
+                if tool._hover is not None and tool._hover["point"] is not None and \
+                        abs(tool._hover["wpos"].x() - pt.x()) < 1:
+                    break
+                _wait(50)
+            h = tool._hover
+            r = h["result"]
+            stats("hover +%d" % dx, h["payload"][: r["width"] * r["height"]])
+        for antialias in (True,):
             tool.config.set("antialias", antialias)
             doc.setSelection(None)
             tool.finish()

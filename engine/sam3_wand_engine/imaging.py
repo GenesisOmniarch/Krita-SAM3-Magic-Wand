@@ -292,6 +292,9 @@ def bbox_of(mask: np.ndarray) -> list[int] | None:
     return [int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1]
 
 
+SEED_RADIUS = 2  # the reference colour of the colour wand: median of 5 x 5 pixels
+
+
 def color_selection(rgb, obj, full_width, full_height, limit=None):
     """Seeded colour selection on the captured RGB pixels, before refinement."""
     h, w = rgb.shape[:2]
@@ -322,7 +325,16 @@ def color_selection(rgb, obj, full_width, full_height, limit=None):
         ix, iy = int(x * w / full_width) - x0, int(y * h / full_height) - y0
         if not (0 <= ix < patch.shape[1] and 0 <= iy < patch.shape[0]):
             continue
-        ref = target if boundary else patch[iy, ix]
+        if boundary:
+            ref = target
+        else:
+            # The colour under the pointer, taken from its neighbourhood: a
+            # single pixel of a textured or noisy image can be far from the
+            # colour around it, and then almost nothing would be selected,
+            # while the pixel next to it selects the whole area.
+            r = SEED_RADIUS
+            win = patch[max(0, iy - r): iy + r + 1, max(0, ix - r): ix + r + 1].reshape(-1, 3)
+            ref = np.median(win, axis=0).round().astype(np.int16)
         diff = np.abs(np.subtract(patch, ref, dtype=np.int16)).max(axis=2)
         valid = diff > tol if boundary else diff <= tol
         if obj.get("gap", 0) > 0:
@@ -336,11 +348,16 @@ def color_selection(rgb, obj, full_width, full_height, limit=None):
                     valid &= ~closed
         if limit is not None:
             valid &= limit[y0:y1, x0:x1] > 0
-        if not valid[iy, ix]:
+        seed = np.zeros_like(valid)
+        if boundary:
+            seed[iy, ix] = True  # (a neighbourhood could reach across a thin line)
+        else:
+            r = SEED_RADIUS
+            seed[max(0, iy - r): iy + r + 1, max(0, ix - r): ix + r + 1] = True
+        seed &= valid
+        if not seed.any():
             continue
         if boundary or obj.get("contiguous", True):
-            seed = np.zeros_like(valid)
-            seed[iy, ix] = True
             valid = ndi.binary_propagation(seed, mask=valid)
         if label == 0:
             result[valid] = 0

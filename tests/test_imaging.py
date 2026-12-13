@@ -173,3 +173,22 @@ def test_spread_in_boundary_mode_and_gap_in_color_mode():
     obj.update(type="boundary", spread=0)
     a = color_selection(rgb, obj, 20, 20)
     assert 0 < a[2, 3] < a[5, 5] == 255
+
+
+def test_colour_wand_does_not_depend_on_one_odd_pixel():
+    # a textured area: the colour under the pointer is taken from around it,
+    # so a single off-colour pixel does not select (almost) nothing
+    from sam3_wand_engine.imaging import color_selection
+
+    rng = np.random.default_rng(1)
+    a = np.zeros((200, 300, 3)) + (170, 130, 90)
+    a[:, 200:] = (90, 120, 170)
+    rgb = np.clip(a + rng.normal(0, 8, a.shape), 0, 255).astype(np.uint8)
+    rgb[100, 100] = (230, 190, 150)  # an odd pixel right under the pointer
+    covered = []
+    for x in range(97, 104):
+        obj = {"type": "color", "points": [[x, 100, 1]], "tolerance": 20, "spread": 100, "contiguous": True}
+        m = color_selection(rgb, obj, 300, 200) > 0
+        assert not m[:, 200:].any()  # not the other colour
+        covered.append(m[:, :200].mean())
+    assert min(covered) > 0.9, covered

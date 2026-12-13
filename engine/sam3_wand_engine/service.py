@@ -664,7 +664,9 @@ class Service:
             )
             payload = alpha.tobytes()
             if want_edge:
-                payload += (edge_of(hard).astype(np.uint8) * 255).tobytes()
+                # Krita draws its marching ants around every pixel that is
+                # selected at all: so does the preview's outline
+                payload += (edge_of(alpha > 0).astype(np.uint8) * 255).tobytes()
         result["edge"] = want_edge and alpha is not None
         result["timing_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         return result, payload
