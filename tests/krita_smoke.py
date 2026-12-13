@@ -2,8 +2,12 @@
 import os
 import traceback
 
-from PyQt5 import QtCore, QtWidgets
-from PyQt5.QtTest import QTest
+from sam3_magic_wand.qt_compat import QT_API, QtCore, QtWidgets
+
+if QT_API == "PyQt6":  # Krita 6
+    from PyQt6.QtTest import QTest
+else:  # Krita 5
+    from PyQt5.QtTest import QTest
 from krita import Krita
 
 
@@ -13,7 +17,7 @@ def check_toolbox():
 
         app = Krita.instance()
         win = app.activeWindow().qwindow()
-        print("Krita", app.version(), flush=True)
+        print("Krita", app.version(), QT_API, flush=True)
         assert app.activeDocument() is not None
         assert not app.action("sam3_magic_wand_toggle")
         section = win.findChild(QtWidgets.QWidget, "5 Krita/Select")
@@ -44,7 +48,7 @@ def check_toolbox():
         assert options is not None
         original = options.widget()
         app.writeSetting("KisToolSelectBase", "selectionAction", "3")
-        QTest.mouseClick(button, QtCore.Qt.LeftButton)
+        QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
         QTest.qWait(100)
         panel = options.widget().findChild(QtWidgets.QWidget, "sam3_options")
         assert panel is not None and panel.isVisible()
@@ -68,9 +72,13 @@ def check_toolbox():
 
         def ants_on_square_edge():
             """Dark marching-ants pixels Krita drew along the red square's edge
-            (the image itself has only white and red there)."""
+            (the image itself has only white and red there).  The screen is
+            grabbed: the GL canvas's own grab() leaves the decorations out."""
+            QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(250, 250))  # keep the cursor outline away
             QTest.qWait(800)
-            img = tool.canvas.grab().toImage()
+            top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
+            img = QtWidgets.QApplication.primaryScreen().grabWindow(
+                0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height()).toImage()
             xf = tool.image_to_widget()
             dark = 0
             for t in range(26, 75, 2):
@@ -99,26 +107,6 @@ def check_toolbox():
             sel.setPixelData(QtCore.QByteArray(b"\xff" * (60 * 60)), 20, 20, 60, 60)
             return sel
 
-        def dump_views(name):
-            """Print what is on screen (base64 PNG) to inspect the drawing."""
-            import base64
-            xf = tool.image_to_widget()
-            r = QtCore.QRect(xf.map(QtCore.QPointF(0, 0)).toPoint(),
-                             xf.map(QtCore.QPointF(200, 120)).toPoint()).normalized().adjusted(-20, -20, 20, 20)
-            shots = {"canvas": tool.canvas.grab(r)}
-            top = tool.canvas.mapToGlobal(r.topLeft())
-            screen = QtWidgets.QApplication.primaryScreen()
-            shots["screen"] = screen.grabWindow(0, top.x(), top.y(), r.width(), r.height())
-            print("Canvas widget", type(tool.canvas).__name__, tool.canvas.metaObject().className(),
-                  tool.canvas.size(), "rect", r, flush=True)
-            for kind, pix in shots.items():
-                buf = QtCore.QBuffer()
-                buf.open(QtCore.QIODevice.WriteOnly)
-                pix.toImage().save(buf, "PNG")
-                data = base64.b64encode(bytes(buf.data())).decode()
-                for i in range(0, len(data), 4000):
-                    print("IMG", name.replace(" ", "_"), kind, i // 4000, data[i:i + 4000], flush=True)
-
         native = Selection()
         native.select(20, 20, 60, 60, 255)
         controls = {}
@@ -131,7 +119,6 @@ def check_toolbox():
                 QTest.qWait(300)
             make()
             controls[name] = ants_on_square_edge()
-            dump_views(name)
             print("Control", name, "ants", controls[name], "selection", doc.selection() and
                   (doc.selection().x(), doc.selection().y(), doc.selection().width(), doc.selection().height()),
                   flush=True)
@@ -139,6 +126,7 @@ def check_toolbox():
         doc.setSelection(None)
         QTest.qWait(300)
         assert controls["native select()"] > 20, controls  # the screenshot can see ants at all
+        assert controls["raw setPixelData"] < 5, controls  # the bug: a selection without ants
         assert controls["helper, no selection yet"] > 20, controls
         assert controls["helper, over a selection"] > 20, controls
         for action in ("intersect", "subtract", "replace"):
@@ -152,7 +140,7 @@ def check_toolbox():
             QTest.mouseMove(tool.canvas, pos)
             wait_for(lambda: tool.hover_view() is not None)
             assert doc.selection() is None
-            QTest.mouseClick(tool.canvas, QtCore.Qt.LeftButton, pos=pos)
+            QTest.mouseClick(tool.canvas, QtCore.Qt.MouseButton.LeftButton, pos=pos)
             wait_for(lambda: doc.selection() is not None)
             sel = doc.selection()
             assert bytes(sel.pixelData(50, 50, 1, 1))[0] > 128
@@ -173,9 +161,9 @@ def check_toolbox():
             for i in range(30):
                 QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(30 - i, (i % 3) - 1))
                 QTest.qWait(10)
-            QTest.mousePress(tool.canvas, QtCore.Qt.LeftButton, pos=pos)
+            QTest.mousePress(tool.canvas, QtCore.Qt.MouseButton.LeftButton, pos=pos)
             QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(2, 1))
-            QTest.mouseRelease(tool.canvas, QtCore.Qt.LeftButton, pos=pos + QtCore.QPoint(2, 1))
+            QTest.mouseRelease(tool.canvas, QtCore.Qt.MouseButton.LeftButton, pos=pos + QtCore.QPoint(2, 1))
             wait_for(lambda: doc.selection() is not None)
             sel = doc.selection()
             assert bytes(sel.pixelData(50, 50, 1, 1))[0] > 128
@@ -186,9 +174,9 @@ def check_toolbox():
             print("Marching ants pixels", mode, ants, flush=True)
             assert ants > 20, ants
         panel.mode.group.button(panel.mode.findData("object")).click()
-        QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.LeftButton)
+        QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.MouseButton.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
-        QTest.mouseClick(panel.mode.group.button(1), QtCore.Qt.LeftButton)
+        QTest.mouseClick(panel.mode.group.button(1), QtCore.Qt.MouseButton.LeftButton)
         QTest.qWait(100)
         print("Option geometry", panel.operation.geometry(), panel.mode.geometry(), panel.grow.geometry(),
               panel.feather.geometry(), panel.tolerance.prefix(), flush=True)
@@ -204,7 +192,7 @@ def check_toolbox():
         print("SAM3 Tool Options visible", panel.size(), flush=True)
         assert not wand or (not wand.isVisible() and not wand.isChecked())
         assert tool.active and button.isChecked() and not native.isChecked()
-        QTest.mouseClick(native, QtCore.Qt.LeftButton)
+        QTest.mouseClick(native, QtCore.Qt.MouseButton.LeftButton)
         QTest.qWait(100)
         assert options.widget() is original and not original.isHidden()
         assert not tool.active and not button.isChecked() and native.isChecked()
