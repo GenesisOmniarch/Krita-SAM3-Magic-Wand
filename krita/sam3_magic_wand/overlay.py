@@ -88,7 +88,10 @@ class Overlay(QtWidgets.QWidget):
         p.save()
         p.setTransform(xf)
         target = QRectF(h["x"], h["y"], h["w"], h["h"])
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        # the preview is the selection pixel for pixel: show its pixels as
+        # they are when zoomed in, smooth them only when zoomed out
+        zoomed_out = math.hypot(xf.m11(), xf.m12()) < 1.0
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, zoomed_out)
         p.drawImage(target, h["fill"])
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         if h.get("edge") is not None:
@@ -143,6 +146,8 @@ class Overlay(QtWidgets.QWidget):
             if o["type"] == "points":
                 if o.get("box"):
                     self._box(p, xf, o["box"], col, active)
+                if o.get("method", "points") != "points":
+                    continue  # colour wands: no SAM3 prompt points to show
                 for x, y, lab in o["points"]:
                     self._marker(p, xf.map(QPointF(x, y)), lab == 1, active)
             else:

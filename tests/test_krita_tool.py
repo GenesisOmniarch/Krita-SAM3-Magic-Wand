@@ -6,6 +6,7 @@ the colour-based mock model.  Events go through ``QApplication.notify`` just
 like Krita's, so the application-wide event filter is exercised for real.
 """
 
+import logging
 import os
 import sys
 import time
@@ -226,7 +227,8 @@ def test_hover_preview_and_overlay_paint(rig):
     rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton)
     wait(lambda: rig.tool._hover is not None)
     h = rig.tool.hover_view()
-    assert h is not None and h["x"] == pytest.approx(120, abs=2) and h["w"] == pytest.approx(60, abs=3)
+    # the blue square (120..180): the preview has the selection's smoothed edge
+    assert h is not None and h["x"] == pytest.approx(119, abs=2) and h["w"] == pytest.approx(62, abs=3)
     rig.click(50, 50)
     rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton, Qt.ShiftModifier)
     rig.tool._flash("hello", "info")
@@ -238,6 +240,88 @@ def test_hover_preview_and_overlay_paint(rig):
     assert not rig.tool.overlay.grab().isNull()
     rig.mouse(QtCore.QEvent.MouseButtonRelease, 40, 40)
     rig.settle()
+
+
+def preview_plane(rig):
+    """The shown preview as a full-size plane of selection values."""
+    h = rig.tool._hover
+    assert h is not None
+    out = np.zeros(fake_krita.Selection.shape, np.uint8)
+    r = h["result"]
+    if not r.get("empty"):
+        w, hh = r["width"], r["height"]
+        out[r["y"]: r["y"] + hh, r["x"]: r["x"] + w] = np.frombuffer(h["payload"][: w * hh], np.uint8).reshape(hh, w)
+    return out
+
+
+def hover_until_shown(rig, x, y, mods=Qt.NoModifier):
+    rig.tool._hover = None
+    rig.mouse(QtCore.QEvent.MouseMove, x, y, Qt.NoButton, Qt.NoButton, mods)
+    wait(lambda: rig.tool._hover is not None)
+    rig.settle()
+
+
+@pytest.mark.parametrize("mode", ["object", "similar", "color", "boundary"])
+def test_preview_is_exactly_the_selection(rig, mode, caplog):
+    rig.config.set("mode", mode)
+    rig.config.set("grow", 1.5)  # post-processing must match too
+    start(rig)
+    hover_until_shown(rig, 50, 50)
+    shown = preview_plane(rig)
+    assert shown[50, 50] > 0
+    with caplog.at_level(logging.INFO, logger="sam3_magic_wand.tool"):
+        rig.click(51, 50)  # a hand never clicks exactly where the preview was made
+    assert "taken from the preview" in caplog.text
+    np.testing.assert_array_equal(rig.doc.selection().a, shown)
+    # Shift: the preview of the next object is what gets added
+    before = rig.doc.selection().a.copy()
+    hover_until_shown(rig, 150, 50, Qt.ShiftModifier)
+    shown = preview_plane(rig)
+    assert shown[50, 150] > 0
+    rig.click(150, 50, mods=Qt.ShiftModifier)
+    np.testing.assert_array_equal(rig.doc.selection().a, np.maximum(before, shown))
+
+
+@pytest.mark.parametrize("mode", ["object", "similar"])
+def test_refine_preview_is_exactly_the_selection(rig, mode):
+    rig.config.set("mode", mode)
+    start(rig)
+    rig.click(50, 50)
+    hover_until_shown(rig, 150, 50, Qt.ControlModifier)  # Ctrl: add to the clicked object
+    shown = preview_plane(rig)
+    assert shown[50, 150] > 0 and shown[50, 50] > 0  # the whole refined object
+    rig.click(150, 50, mods=Qt.ControlModifier)
+    assert len(rig.tool.session.doc.objects) == 1
+    np.testing.assert_array_equal(rig.doc.selection().a, shown)
+
+
+def test_box_preview_is_exactly_the_selection(rig):
+    start(rig)
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 10, 10)
+    for i in range(1, 6):
+        rig.mouse(QtCore.QEvent.MouseMove, 10 + 80 * i / 5, 10 + 80 * i / 5, Qt.NoButton, Qt.LeftButton)
+    wait(lambda: rig.tool._hover is not None and rig.tool._hover["kind"] == "box")
+    rig.settle()
+    shown = preview_plane(rig)
+    rig.mouse(QtCore.QEvent.MouseButtonRelease, 90, 90)
+    rig.settle()
+    np.testing.assert_array_equal(rig.doc.selection().a, shown)
+
+
+@pytest.mark.parametrize("mode", ["color", "boundary"])
+def test_colour_wands_show_no_prompt_points(rig, mode):
+    rig.config.set("mode", mode)
+    start(rig)
+    rig.click(50, 50)
+    assert rig.sel()[50, 50]
+    calls = []
+    rig.tool.overlay._marker = lambda *a, **k: calls.append(a)
+    rig.tool.overlay.grab()
+    assert calls == []
+    rig.config.set("mode", "object")
+    rig.click(150, 50)
+    rig.tool.overlay.grab()
+    assert calls and all(c[1] == calls[0][1] for c in calls)  # SAM3's prompt point only
 
 
 def test_text_and_similar_mode(rig):

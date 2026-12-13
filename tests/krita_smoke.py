@@ -208,59 +208,6 @@ def check_toolbox():
                   (doc.selection().x(), doc.selection().y(), doc.selection().width(), doc.selection().height()),
                   flush=True)
         print("Display selection action", app.action("toggle_display_selection"), flush=True)
-        # How this Krita keeps a selection that is set (probes, no assertions).
-        doc.setSelection(None)
-        QTest.qWait(300)
-        probe = square_by_pixels()
-        doc.setSelection(probe)
-        probe.select(150, 50, 5, 5, 255)
-        print("Probe: document keeps the set object", bytes(doc.selection().pixelData(152, 52, 1, 1))[0] > 0, flush=True)
-        live = doc.selection()
-        live.select(160, 50, 5, 5, 255)
-        print("Probe: selection() is the live one", bytes(doc.selection().pixelData(162, 52, 1, 1))[0] > 0, flush=True)
-
-        def toggle():
-            app.action("toggle_display_selection").trigger()
-            app.action("toggle_display_selection").trigger()
-
-        def live_invert(with_toggle):
-            doc.setSelection(square_by_pixels())
-            live = doc.selection()
-            live.invert()
-            live.invert()
-            if with_toggle:
-                toggle()
-
-        def live_invert_then(after):
-            doc.setSelection(square_by_pixels())
-            live = doc.selection()
-            live.invert()
-            live.invert()
-            after()
-
-        def slow_toggle():
-            app.action("toggle_display_selection").trigger()
-            QTest.qWait(200)
-            app.action("toggle_display_selection").trigger()
-
-        def mode_toggle():
-            act = app.action("toggle-selection-overlay-mode")
-            print("Overlay mode action", act, flush=True)
-            if act is not None:
-                act.trigger()
-                QTest.qWait(200)
-                act.trigger()
-
-        for name, make in (("set, invert selection(), toggle", lambda: live_invert(True)),
-                           ("set, invert selection()", lambda: live_invert(False)),
-                           ("set, invert selection(), slow toggle", lambda: live_invert_then(slow_toggle)),
-                           ("set, invert selection(), overlay mode", lambda: live_invert_then(mode_toggle)),
-                           ("set, invert selection(), refreshProjection",
-                            lambda: live_invert_then(doc.refreshProjection))):
-            doc.setSelection(None)
-            QTest.qWait(300)
-            make()
-            print("Variant", name, "ants", ants_on_square_edge(), flush=True)
         doc.setSelection(None)
         QTest.qWait(300)
         assert controls["native select()"] > 20, controls  # the screenshot can see ants at all
@@ -278,9 +225,20 @@ def check_toolbox():
             QTest.mouseMove(tool.canvas, pos)
             wait_for(lambda: tool.hover_view() is not None)
             assert doc.selection() is None
+            shown = tool._hover["result"], tool._hover["payload"]
             QTest.mouseClick(tool.canvas, QtCore.Qt.MouseButton.LeftButton, pos=pos)
             wait_for(lambda: doc.selection() is not None)
             sel = doc.selection()
+            # what the preview showed is exactly what got selected
+            r, data = shown
+            x, y, w, h = r["x"] - 2, r["y"] - 2, r["width"] + 4, r["height"] + 4
+            want = bytearray(w * h)
+            for row in range(r["height"]):
+                i = (row + 2) * w + 2
+                want[i:i + r["width"]] = data[row * r["width"]:(row + 1) * r["width"]]
+            got = bytes(sel.pixelData(x, y, w, h))
+            print("Preview equals selection", action, got == bytes(want), flush=True)
+            assert got == bytes(want), sum(a != b for a, b in zip(got, want))
             assert bytes(sel.pixelData(50, 50, 1, 1))[0] > 128
             assert bytes(sel.pixelData(150, 50, 1, 1))[0] == 0
             assert tool.hover_view() is None and panel.operation.currentData() == action

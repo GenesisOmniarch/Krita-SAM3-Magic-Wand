@@ -11,7 +11,7 @@ import re
 import time
 import zlib
 
-from .qt_compat import QByteArray, QImage, QRectF, Qt, QtWidgets, QTransform, class_name, image_bytes
+from .qt_compat import QByteArray, QImage, QPainter, QRectF, Qt, QtWidgets, QTransform, class_name, image_bytes
 
 log = logging.getLogger(__name__)
 
@@ -350,6 +350,19 @@ def alpha_qimage(data: bytes, w: int, h: int, offset: int = 0) -> QImage:
         buf = bytes(plane)
     img = QImage(buf, w, h, stride, QImage.Format.Format_Alpha8)
     return img.copy()
+
+
+def clip_alpha(alpha: QImage, sel, x: int, y: int) -> QImage:
+    """``alpha`` (placed at x, y) limited to the selection ``sel``, as
+    Selection.intersect does to the result."""
+    w, h = alpha.width(), alpha.height()
+    limit = alpha_qimage(bytes(sel.pixelData(int(x), int(y), w, h)), w, h)
+    out = alpha.copy()
+    p = QPainter(out)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, limit)
+    p.end()
+    return out
 
 
 def rect_f(x, y, w, h) -> QRectF:

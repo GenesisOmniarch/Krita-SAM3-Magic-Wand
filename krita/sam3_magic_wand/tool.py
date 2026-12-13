@@ -14,11 +14,13 @@ editable: extra include/exclude clicks, boxes, sensitivity, undo/redo.
 
 from __future__ import annotations
 
+import copy
 import functools
 import json
 import logging
 import os
 import time
+import zlib
 
 from . import kritaglue as kg
 from .backend import ERROR, LOADING, P_HOVER, P_IMAGE, P_MASK, READY, STARTING, STOPPED, EngineClient
@@ -65,7 +67,7 @@ def enable_file_log() -> str | None:
     return path
 
 DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
-HOVER_MAX_SIDE = 1024
+PREVIEW_SNAP = 3.0  # screen pixels: a click this close to the preview's point takes the preview
 
 ET = QEvent.Type
 MOUSE_EVENTS = {ET.MouseButtonPress, ET.MouseButtonRelease, ET.MouseMove, ET.MouseButtonDblClick}
@@ -169,6 +171,7 @@ class MagicWandTool(QObject):
         self._hover_want = None
         self._hover_sent_wpos = None
         self._hover_mods_op = "replace"
+        self._hover_mods = (False, False, False)  # (shift, alt, ctrl) the preview is made for
         self._hover_gen = 0  # bumped whenever a pending hover result becomes stale
         self._mouse_wpos = None
         self._held_keys: set = set()
@@ -180,6 +183,8 @@ class MagicWandTool(QObject):
 
         self._tracking_before = None
         self._hover_errors = 0
+        self._boundary_cache = None
+        self._click_preview = None  # the preview shown when a click is made: it becomes the click's mask
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
         self._hover_timer.timeout.connect(self._send_hover)
@@ -553,22 +558,43 @@ class MagicWandTool(QObject):
 
     def _release_at(self, wpos) -> None:
         p, self._press = self._press, None
+        shown = self._hover if p["button"] == B.LeftButton else None
         self._clear_hover()
         a = self.widget_to_image(p["wpos"])
         if a is None:
             return
         shift, alt, ctrl = p["mods"]
-        if p["drag"]:
-            b = self.widget_to_image(wpos)
-            box = self._clip_box([a.x(), a.y(), b.x(), b.y()])
-            if box is not None:
-                self.box_select(box, shift, alt, ctrl)
+        try:
+            if p["drag"]:
+                b = self.widget_to_image(wpos)
+                box = self._clip_box([a.x(), a.y(), b.x(), b.y()])
+                pv = self._preview_for(shown, wpos, "box")
+                if box is not None and pv is not None:
+                    box = list(pv["box"])
+                if box is not None:
+                    self._click_preview = pv
+                    self.box_select(box, shift, alt, ctrl)
+                elif self._inside_image(a):
+                    # A slight horizontal/vertical slip is still a click.
+                    self.click(a.x(), a.y(), False, shift, alt, ctrl)
             elif self._inside_image(a):
-                # A slight horizontal/vertical slip is still a click.
-                self.click(a.x(), a.y(), False, shift, alt, ctrl)
-        elif self._inside_image(a):
-            self.click(a.x(), a.y(), p["button"] == B.RightButton, shift, alt, ctrl)
+                pv = self._preview_for(shown, p["wpos"], "point")
+                if pv is not None:
+                    a = QPointF(pv["point"][0], pv["point"][1])
+                    self._click_preview = pv
+                self.click(a.x(), a.y(), p["button"] == B.RightButton, shift, alt, ctrl)
+        finally:
+            self._click_preview = None
         self._update_overlay()
+
+    @staticmethod
+    def _preview_for(shown, wpos, kind):
+        """The shown preview if it was made where this click/drag ended."""
+        if shown is None or shown["kind"] != kind:
+            return None
+        if distance(QPointF(wpos), shown["wpos"]) > PREVIEW_SNAP:
+            return None
+        return shown
 
     def _clip_box(self, box):
         doc = self._doc()
@@ -664,19 +690,27 @@ class MagicWandTool(QObject):
                 obj[name] = self.config.get(name)
         return obj
 
-    def _boundary_mask(self, obj, image):
+    def _boundary_mask(self, obj, image, new_session: bool = False):
+        """The selection a colour object stays inside ("limit to selection"):
+        the session's original selection, or for a click that starts a new
+        session (``new_session``) the document's selection as it is now."""
         if not obj.get("selection_boundary"):
             return b""
-        session = self.session
+        session = None if new_session else self.session
         if session is not None and session.boundary_mask is not None:
             return session.boundary_mask
-        selection = session.original if session else self._doc().selection()
+        selection = session.original if session is not None else self._doc().selection()
         if kg.is_empty_selection(selection):
             return b""
+        cache_key = (image.image_id, kg.selection_bounds(selection), id(session))
+        if session is None and self._boundary_cache is not None and self._boundary_cache[0] == cache_key:
+            return self._boundary_cache[1]
         mask = kg.selection_plane(selection, image.width, image.height,
                                   image.params["width"], image.params["height"])
         if session is not None:
             session.boundary_mask = mask
+        else:
+            self._boundary_cache = (cache_key, mask)
         return mask
 
     def click(self, x, y, right=False, shift=False, alt=False, ctrl=False) -> None:
@@ -684,38 +718,71 @@ class MagicWandTool(QObject):
         log.info("click (%.1f, %.1f) right=%s shift=%s alt=%s ctrl=%s mode=%s operation=%s engine=%s",
                  x, y, right, shift, alt, ctrl, self.config.get("mode"), self.config.get("operation"), self.client.state)
         self._check_session()
-        similar = self.config.get("mode") == "similar"
-        if right or ctrl:
-            label = 0 if right else 1
-            s = self.session
-            o = s.doc.active if s is not None else None
-            if o is not None:
-                if o["type"] == "points":
-                    s.doc.add_point(x, y, label)
-                else:
-                    s.doc.add_seed(x, y, label)
-                s.last_edit = None
-                self._after_edit()
-                return
-            op = "add" if label else "subtract"  # nothing to refine yet
-        else:
-            op = self._operation(shift, alt)
-        self._new_object(op, point=(x, y), similar=similar)
+        self._do_edit(*self._plan_edit(point=(x, y), shift=shift, alt=alt, ctrl=ctrl, label=0 if right else 1))
 
     def box_select(self, box, shift=False, alt=False, ctrl=False) -> None:
         log.info("box %s shift=%s alt=%s ctrl=%s mode=%s", [round(v, 1) for v in box], shift, alt, ctrl,
                  self.config.get("mode"))
         self._check_session()
-        similar = self.config.get("mode") == "similar"
+        self._do_edit(*self._plan_edit(box=box, shift=shift, alt=alt, ctrl=ctrl))
+
+    def _plan_edit(self, point=None, box=None, shift=False, alt=False, ctrl=False, label=1):
+        """What a click (``point``) or a drag (``box``) does, for the click
+        itself and for its preview alike: returns (op, edit) where ``edit(doc)``
+        applies it to a SelectionDocument and returns the edited object's id,
+        and op is "replace" (a new session), another op (a new object in the
+        session), or None (a refinement of the active object)."""
         s = self.session
-        if ctrl and s is not None and s.doc.active is not None:
-            if s.doc.active["type"] == "points":
-                s.doc.set_box(box)
+        active = s.doc.active if s is not None else None
+        if (ctrl or label == 0) and active is not None:
+            if point is not None:
+                def edit(d):
+                    o = d.active
+                    if o["type"] == "points":
+                        d.add_point(point[0], point[1], label)
+                    else:
+                        d.add_seed(point[0], point[1], label)
+                    return o["id"]
             else:
-                s.doc.add_exemplar(box, 1)
-            self._after_edit()
+                def edit(d):
+                    o = d.active
+                    if o["type"] == "points":
+                        d.set_box(box)
+                    else:
+                        d.add_exemplar(box, 1)
+                    return o["id"]
+            return None, edit
+        if point is not None and (ctrl or label == 0):
+            op = "add" if label else "subtract"  # nothing to refine yet
+        else:
+            op = self._operation(shift, alt)
+        sop = "add" if op == "replace" else op
+        similar = self.config.get("mode") == "similar"
+        sens = self.config.get("sensitivity")
+        min_score = self.config.get("min_score")
+        method = self._point_method()
+
+        def edit(d):
+            if similar:
+                o = d.new_concept_object(sop, box=box, seed=point if box is None else None, min_score=min_score)
+            else:
+                o = d.new_points_object(sop, point, 1, box, sensitivity=sens, method=method)
+            return o["id"]
+        return op, edit
+
+    def _do_edit(self, op, edit) -> None:
+        if op is not None and (op == "replace" or self.session is None):
+            self._end_session()
+            if not self._start_session(op == "replace"):
+                return
+        s = self.session
+        if s is None:
             return
-        self._new_object(self._operation(shift, alt), box=box, similar=similar)
+        if op is not None:
+            log.info("new object op=%s in %s, selection before: %s", op, s.name, kg.selection_bounds(s.original))
+        edit(s.doc)
+        s.last_edit = None
+        self._after_edit()
 
     def select_by_text(self, text: str, op: str = "replace") -> None:
         text = (text or "").strip()
@@ -910,6 +977,8 @@ class MagicWandTool(QObject):
             cur = s.masks.get(o["id"])
             if (cur is not None and cur[0] == key) or s.requested.get(o["id"]) == key:
                 continue
+            if self._take_preview(s, o, key):
+                continue
             s.requested[o["id"]] = key
             log.info("request mask %s/%s type=%s op=%s image=%s", s.name, o["id"], o["type"], o["op"], s.image.image_id)
             params = {
@@ -929,6 +998,26 @@ class MagicWandTool(QObject):
                 priority=P_MASK,
             )
         self._maybe_apply()
+
+    def _take_preview(self, s: Session, o: dict, key: str) -> bool:
+        """Use the shown preview as the mask of the object just clicked, when it
+        was made for exactly this object: what was shown is what is selected."""
+        pv = self._click_preview
+        if pv is None or pv["key"] != key or pv["image_id"] != s.image.image_id:
+            return False
+        if pv["boundary"] != zlib.crc32(self._boundary_mask(o, s.image)):
+            return False
+        self._click_preview = None
+        r = pv["result"]
+        sel = None
+        if not r.get("empty"):
+            sel = kg.make_selection(pv["payload"][: r["width"] * r["height"]], r["x"], r["y"], r["width"], r["height"])
+        else:
+            self._flash(_("Nothing found"), "info", 2.0)
+        log.info("mask %s/%s taken from the preview: empty=%s box=%s", s.name, o["id"], r.get("empty"),
+                 [r.get(k) for k in ("x", "y", "width", "height")])
+        s.masks[o["id"]] = (key, sel, r)
+        return True
 
     def _on_mask(self, s: Session, oid: int, key: str, ok, result, payload, error) -> None:
         if s is not self.session or s.requested.get(oid) != key:
@@ -1093,6 +1182,9 @@ class MagicWandTool(QObject):
             self._clear_hover()
             return
         self._hover_mods_op = self._hover_op(mods)
+        if tuple(mods) != self._hover_mods:
+            self._hover_mods = tuple(mods)
+            self._hover_sent_wpos = None  # another op makes another object: ask again
         if self._hover is not None and self._hover["op"] != self._hover_mods_op:
             self._hover["op"] = self._hover_mods_op
             self._update_overlay()
@@ -1132,35 +1224,61 @@ class MagicWandTool(QObject):
             return
         self._ensure_image_sent(img)
         self._hover_sent_wpos = wpos
-        sens = float(self.config.get("sensitivity"))
         gen = self._hover_gen
-        obj = {"id": 1, "type": self._point_method(), "points": [[ipt.x(), ipt.y(), 1]],
-               "threshold": -sens * SENSITIVITY_SCALE}
-        if self.config.get("mode") == "similar":
-            obj = {"id": 1, "type": "concept", "seed_points": obj["points"], "min_score": self.config.get("min_score")}
+        # Build the very object the click (or the drag) would make, on a copy
+        # of the session, and ask for it exactly like the click does: same
+        # resolution and post-processing, so that the preview *is* the result.
+        shift, alt, ctrl = self._press["mods"] if self._press is not None else self._hover_mods
         drag = self.drag_view()
         if drag:
             box = self._clip_box(drag["box"])
             if box is None:
                 return
-            if obj["type"] == "concept":
-                obj.pop("seed_points")
-                obj["boxes"] = [box + [1]]
-            else:
-                obj.pop("points")
-                obj["box"] = box
+            op, edit = self._plan_edit(box=box, shift=shift, alt=alt, ctrl=ctrl)
+            kind, point = "box", None
+        else:
+            box, point = None, (ipt.x(), ipt.y())
+            op, edit = self._plan_edit(point=point, shift=shift, alt=alt, ctrl=ctrl)
+            kind = "point"
+        new_session = op is not None and (op == "replace" or self.session is None)
+        doc = SelectionDocument() if new_session else copy.deepcopy(self.session.doc)
+        oid = edit(doc)
+        objs = [o for o in doc.to_objects() if o["id"] == oid]
+        if not objs:
+            return
+        obj = self._with_color_options(objs[0])
+        post = self.config.post_params()
+        boundary = self._boundary_mask(obj, img, new_session=new_session)
+        desc = {
+            "kind": kind,
+            "point": point,
+            "box": box,
+            "wpos": QPointF(wpos),
+            "key": object_key(obj, post),
+            "image_id": img.image_id,
+            "boundary": zlib.crc32(boundary),
+            "limit": self._limit_selection(new_session),
+        }
         params = {
             "image_id": img.image_id,
             "doc": "hover",
-            "object": self._with_color_options(obj),
-            "post": dict(self.config.post_params(), antialias=False),
-            "output": {"mode": "preview", "max_side": HOVER_MAX_SIDE, "edge": True},
+            "object": obj,
+            "post": post,
+            "output": {"mode": "full", "edge": True},
             "ephemeral": True,
         }
-        self.client.submit("object_mask", params, payload=self._boundary_mask(obj, img),
-                           callback=functools.partial(self._on_hover, img.image_id, gen), slot="hover", priority=P_HOVER)
+        self.client.submit("object_mask", params, payload=boundary,
+                           callback=functools.partial(self._on_hover, img.image_id, gen, desc), slot="hover",
+                           priority=P_HOVER)
 
-    def _on_hover(self, image_id, gen, ok, result, payload, error) -> None:
+    def _limit_selection(self, new_session: bool):
+        """The selection a result is clipped to ("limit to selection"), if any."""
+        if not self.config.get("limit_selection"):
+            return None
+        sel = self._doc().selection() if new_session or self.session is None else self.session.original
+        return None if kg.is_empty_selection(sel) else sel
+
+    def _on_hover(self, image_id, gen, desc, ok, result, payload, error) -> None:
         if not ok and result is not None:
             self._hover_errors += 1
             if self._hover_errors in (1, 10, 100) or self._hover_errors % 1000 == 0:
@@ -1169,24 +1287,17 @@ class MagicWandTool(QObject):
             return
         if gen != self._hover_gen:
             return  # cursor left, click completed or settings changed
+        hover = dict(desc, result=result, payload=bytes(payload or b""), op=self._hover_mods_op, rendered_op=None)
         if result.get("empty"):
-            self._hover = None
-            self._update_overlay()
-            return
-        w, h, sc = result["width"], result["height"], result["scale"]
-        alpha = kg.alpha_qimage(payload, w, h)
-        edge = kg.alpha_qimage(payload, w, h, offset=w * h) if result.get("edge") else None
-        op = self._hover_mods_op
-        self._hover = {
-            "x": result["x"] / sc,
-            "y": result["y"] / sc,
-            "w": w / sc,
-            "h": h / sc,
-            "alpha": alpha,
-            "edge_alpha": edge,
-            "op": op,
-            "rendered_op": None,
-        }
+            hover.update(alpha=None, edge_alpha=None, x=0, y=0, w=0, h=0)
+        else:
+            x, y, w, h = result["x"], result["y"], result["width"], result["height"]
+            alpha = kg.alpha_qimage(payload, w, h)
+            if desc["limit"] is not None:
+                alpha = kg.clip_alpha(alpha, desc["limit"], x, y)
+            edge = kg.alpha_qimage(payload, w, h, offset=w * h) if result.get("edge") else None
+            hover.update(alpha=alpha, edge_alpha=edge, x=x, y=y, w=w, h=h)
+        self._hover = hover
         self._update_overlay()
 
     def _refresh_hover_colour(self, ev) -> None:
@@ -1196,6 +1307,9 @@ class MagicWandTool(QObject):
         if idx is not None:
             mods[idx] = ev.type() == ET.KeyPress
         self._hover_mods_op = self._hover_op(tuple(mods))
+        if tuple(mods) != self._hover_mods:
+            self._hover_mods = tuple(mods)
+            self._refresh_hover_request()  # another op makes another object: ask again
         if self._hover is not None:
             self._hover["op"] = self._hover_mods_op
             self._update_overlay()
@@ -1213,7 +1327,7 @@ class MagicWandTool(QObject):
     def hover_view(self):
         """Hover preview for the overlay (images coloured for the current op)."""
         h = self._hover
-        if h is None:
+        if h is None or h["alpha"] is None:
             return None
         if h["rendered_op"] != h["op"]:
             col = OP_COLOURS.get(h["op"], QColor(30, 150, 255))
