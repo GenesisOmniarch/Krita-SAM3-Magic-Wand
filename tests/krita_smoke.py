@@ -58,6 +58,10 @@ def check_toolbox():
         app = Krita.instance()
         win = app.activeWindow().qwindow()
         print("Krita", app.version(), QT_API, "QTest" if hasattr(QTest, "keyClick") else "plain events", flush=True)
+        for _ in range(100):  # a slow start may still be opening the image
+            if app.activeDocument() is not None:
+                break
+            QTest.qWait(100)
         assert app.activeDocument() is not None
         assert not app.action("sam3_magic_wand_toggle")
         section = win.findChild(QtWidgets.QWidget, "5 Krita/Select")
