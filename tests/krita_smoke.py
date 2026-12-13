@@ -16,7 +16,13 @@ def check_toolbox():
         print("Krita", app.version(), flush=True)
         assert app.activeDocument() is not None
         assert not app.action("sam3_magic_wand_toggle")
-        native = win.findChild(QtWidgets.QToolButton, "KisToolSelectContiguous")
+        section = win.findChild(QtWidgets.QWidget, "5 Krita/Select")
+        native = next(b for b in section.findChildren(QtWidgets.QToolButton)
+                      if b.isVisible() and b.objectName() != "KisToolSelectContiguous")
+        wand = win.findChild(QtWidgets.QToolButton, "KisToolSelectContiguous")
+        if wand:
+            wand.hide()
+        QTest.qWait(150)
         assert native is not None
         buttons = win.findChildren(QtWidgets.QToolButton, "sam3_magic_wand_button")
         assert len(buttons) == 1, len(buttons)
@@ -43,9 +49,12 @@ def check_toolbox():
         assert panel.grow.isVisible() and panel.feather.isVisible()
         assert panel.operation.count() == 5 and panel.mode.count() == 4
         panel.mode.setCurrentIndex(panel.mode.findData("boundary"))
-        assert panel.boundary.isVisible()
+        assert panel.boundary.isVisible() and panel.gap.isVisible()
+        panel.grow.setValue(3)
+        assert panel.dark_stop.isEnabled()
         panel.reset.click()
         print("SAM3 Tool Options visible", panel.size(), flush=True)
+        assert not wand or (not wand.isVisible() and not wand.isChecked())
         assert tool.active and button.isChecked() and not native.isChecked()
         QTest.mouseClick(native, QtCore.Qt.LeftButton)
         QTest.qWait(100)

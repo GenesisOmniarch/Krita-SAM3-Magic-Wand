@@ -13,16 +13,15 @@ class _SelectionButton(QtWidgets.QToolButton):
     in the same scrolling widget, outside the section's native clipping mask.
     """
 
-    def __init__(self, main, grid, section, native, tool):
+    def __init__(self, main, grid, section, tool):
         from .docker import ToolOptions
 
         super().__init__(grid)
         self._tool = tool
         self._options = ToolOptions(main, tool)
         self._section = section
-        self._native = native
         self._previous = None
-        self._group = native.group()
+        self._group = grid.findChild(QtWidgets.QButtonGroup)
         self._placing = False
         self._minimum = grid.minimumSize()
         self.setObjectName(SAM3_BUTTON_ID)
@@ -117,7 +116,8 @@ class _SelectionButton(QtWidgets.QToolButton):
 
     def _select(self):
         self._tool.set_active(True)
-        self._options.show()
+        if self._options.dock is None or not self._options.dock.isVisible():
+            self._options.show()
         self.setChecked(True)
 
     def _sync(self, on):
@@ -150,11 +150,11 @@ def schedule_install(main, tool):
     timer.setInterval(300)
 
     def install():
-        native = main.findChild(QtWidgets.QToolButton, "KisToolSelectContiguous")
-        if native is None:
+        # Anchor to the section itself. No particular native tool has to exist.
+        section = main.findChild(QtWidgets.QWidget, "5 Krita/Select")
+        if section is None or not section.findChildren(QtWidgets.QToolButton):
             return
-        section = native.parentWidget()
-        grid = section.parentWidget() if section is not None else None
+        grid = section.parentWidget()
         if grid is None or grid.layout() is None:
             return
         if not any(grid.layout().itemAt(i).widget() is section for i in range(grid.layout().count())):
@@ -162,7 +162,7 @@ def schedule_install(main, tool):
         if grid.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID) is None:
             # Krita owns the C++ grid. Without a Python reference the SIP
             # wrapper can die, leaving an inert plain QToolButton behind.
-            button = _SelectionButton(main, grid, section, native, tool)
+            button = _SelectionButton(main, grid, section, tool)
             tool.toolbox_buttons.add(button)
             button.destroyed.connect(lambda: tool.toolbox_buttons.discard(button))
         timer.stop()
