@@ -89,6 +89,37 @@ def check_toolbox():
         baseline = ants_on_square_edge()
         print("Dark pixels before any selection", baseline, flush=True)
         assert baseline == 0, baseline
+
+        # Controls: how Krita draws selections made in different ways.
+        from krita import Selection
+        from sam3_magic_wand import kritaglue as kg
+
+        def square_by_pixels():
+            sel = Selection()
+            sel.setPixelData(QtCore.QByteArray(b"\xff" * (60 * 60)), 20, 20, 60, 60)
+            return sel
+
+        native = Selection()
+        native.select(20, 20, 60, 60, 255)
+        controls = {}
+        for name, make in (("native select()", lambda: doc.setSelection(native)),
+                           ("raw setPixelData", lambda: doc.setSelection(square_by_pixels())),
+                           ("helper, no selection yet", lambda: kg.set_document_selection(doc, square_by_pixels(), app)),
+                           ("helper, over a selection", lambda: kg.set_document_selection(doc, square_by_pixels(), app))):
+            if name != "helper, over a selection":
+                doc.setSelection(None)
+                QTest.qWait(300)
+            make()
+            controls[name] = ants_on_square_edge()
+            print("Control", name, "ants", controls[name], "selection", doc.selection() and
+                  (doc.selection().x(), doc.selection().y(), doc.selection().width(), doc.selection().height()),
+                  flush=True)
+        print("Display selection action", app.action("toggle_display_selection"), flush=True)
+        doc.setSelection(None)
+        QTest.qWait(300)
+        assert controls["native select()"] > 20, controls  # the screenshot can see ants at all
+        assert controls["helper, no selection yet"] > 20, controls
+        assert controls["helper, over a selection"] > 20, controls
         for action in ("intersect", "subtract", "replace"):
             if action != "intersect":
                 tool.finish()
