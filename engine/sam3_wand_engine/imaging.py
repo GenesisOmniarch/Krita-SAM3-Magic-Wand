@@ -292,7 +292,7 @@ def bbox_of(mask: np.ndarray) -> list[int] | None:
     return [int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1]
 
 
-def color_selection(rgb, obj, full_width, full_height):
+def color_selection(rgb, obj, full_width, full_height, limit=None):
     """Seeded colour selection on the captured RGB pixels, before refinement."""
     h, w = rgb.shape[:2]
     tol = min(255, max(0, int(obj.get("tolerance", 20))))
@@ -334,6 +334,8 @@ def color_selection(rgb, obj, full_width, full_height):
                     thick = ndi.maximum_filter1d(ink, n + 1, axis=axis, mode="constant")
                     closed = ndi.minimum_filter1d(thick, n + 1, axis=axis, mode="constant", origin=-(n % 2))
                     valid &= ~closed
+        if limit is not None:
+            valid &= limit[y0:y1, x0:x1] > 0
         if not valid[iy, ix]:
             continue
         if boundary or obj.get("contiguous", True):

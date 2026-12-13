@@ -71,6 +71,7 @@ class WandPanel(QtWidgets.QWidget):
              native(label, "@info:tooltip"), glyph)
             for (key, label), glyph in zip(OPS, ("□", "∩", "+", "−", "⊻"))
         ])
+        self.operation.setToolTip(_("Shift adds, Alt subtracts, Shift+Alt intersects"))
         self.operation.currentIndexChanged.connect(lambda i: self._set("operation", self.operation.itemData(i)))
         section(outer, "Action", native("Action", "The 'action' section label in selection tools options"), self.operation)
 
@@ -109,7 +110,7 @@ class WandPanel(QtWidgets.QWidget):
             ("boundary", "region-filling-boundary-fill", native("Select all regions until a specific boundary color",
                                                                fallback="Until boundary color"), "▣"),
             ("object", "sam3-object", "SAM3 · " + _("Object"), "★"),
-            ("similar", "select-similar", "SAM3 · " + _("All similar"), "★★"),
+            ("similar", "sam3-similar", "SAM3 · " + _("All similar"), "★★"),
         ])
         self.mode.currentIndexChanged.connect(lambda i: self._set("mode", self.mode.itemData(i)))
         section(outer, "SelectionExtent", native("Selection extent",

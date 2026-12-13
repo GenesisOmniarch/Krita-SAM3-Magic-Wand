@@ -52,7 +52,7 @@ def check_toolbox():
         assert panel.operation.currentData() == "intersect"
         for strip in (panel.operation, panel.sample, panel.mode):
             print("Option icons", [(b.objectName(), not b.icon().isNull()) for b in strip.group.buttons()], flush=True)
-        assert all(not b.icon().isNull() for b in panel.operation.group.buttons())
+            assert all(not b.icon().isNull() for b in strip.group.buttons())
         QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
         QTest.mouseClick(panel.mode.group.button(1), QtCore.Qt.LeftButton)

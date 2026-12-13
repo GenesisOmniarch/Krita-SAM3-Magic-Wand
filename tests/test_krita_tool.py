@@ -610,3 +610,77 @@ def test_hover_and_layer_options(rig):
     panel.sample.setCurrentIndex(panel.sample.findData("layer"))
     wait(lambda: rig.tool.image and rig.tool.image is not old)
     assert rig.tool.image.params["order"] == "bgra"
+
+
+def test_wand_action_order_and_shared_setting(rig):
+    from sam3_magic_wand.config import Config, _KritaStore
+    from sam3_magic_wand.docker import WandPanel
+
+    rig.tool.config = Config(_KritaStore(rig.krita))
+    panel = WandPanel(rig.tool)
+    group = "KisToolSelectBase"
+    rig.krita.writeSetting(group, "selectionAction", "2")
+    rig.tool.config.reload_action()
+    panel.load()
+    assert panel.operation.currentData() == "subtract"
+    for index, (action, enum) in enumerate([("replace", 0), ("intersect", 3), ("add", 1),
+                                            ("subtract", 2), ("xor", 4)]):
+        panel.operation.group.button(index).click()
+        assert panel.operation.currentData() == action
+        assert rig.krita.readSetting(group, "selectionAction", "") == str(enum)
+    assert not rig.krita.triggered
+    assert panel.sample.keys == ["layer", "merged", "labels"]
+    panel.sample.group.button(2).click()
+    panel.swatches[1].click()
+    panel.swatches[4].click()
+    assert rig.tool.config.get("labels") == "1,4"
+    assert not panel.labels.isHidden()
+    panel.sample.group.button(1).click()
+    assert panel.labels.isHidden()
+
+
+def test_selection_strip_and_slider_input(rig):
+    from PyQt5.QtTest import QTest
+    from sam3_magic_wand.docker import WandPanel
+
+    panel = WandPanel(rig.tool)
+    panel.show()
+    try:
+        panel.mode.group.button(0).click()
+        assert panel.color_options.isVisible() and not panel.boundary.isVisible()
+        panel.mode.group.button(1).click()
+        assert panel.boundary.isVisible() and panel.spread.isVisible()
+        QtWidgets.QApplication.processEvents()
+        s = panel.tolerance
+        assert (s.minimum(), s.maximum(), s.value()) == (1, 100, 8)
+        QTest.mouseClick(s, Qt.LeftButton, pos=QtCore.QPoint(s.width() - 1, 10))
+        assert rig.config.get("tolerance") == 255
+        QTest.mouseClick(s, Qt.RightButton)
+        QTest.keyClicks(s, "12")
+        QTest.keyClick(s, Qt.Key_Return)
+        assert rig.config.get("tolerance") == 31
+        panel.grow.setValue(4)
+        panel.stop_button.click()
+        assert rig.config.post_params()["dark_stop"] > 0
+        panel.stop_button.click()
+        assert rig.config.post_params()["dark_stop"] == 0
+    finally:
+        panel.close()
+
+
+def test_color_fill_cannot_cross_initial_selection(rig):
+    from sam3_magic_wand.docker import WandPanel
+
+    start(rig)
+    original = fake_krita.Selection()
+    original.a[20:80, 20:40] = 255
+    original.a[20:80, 60:80] = 255
+    rig.doc.setSelection(original)
+    panel = WandPanel(rig.tool)
+    panel.mode.group.button(0).click()
+    panel.limit_selection.setChecked(True)
+    rig.click(30, 40)
+    assert rig.sel()[40, 30] and not rig.sel()[40, 70]
+    panel.limit_selection.setChecked(False)
+    rig.settle()
+    assert rig.sel()[40, 70]

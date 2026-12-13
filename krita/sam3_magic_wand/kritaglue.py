@@ -207,6 +207,17 @@ def _layer_strip_reader(node, W: int, gray: bool):
     return lambda y, n: QImage(bytes(node.projectionPixelData(0, y, W, n)), W, n, W * 4, QImage.Format.Format_ARGB32).copy()
 
 
+def selection_plane(sel, width, height, w, h):
+    """One mask byte per captured pixel, including for scaled-down images."""
+    if (width, height) == (w, h):
+        return bytes(sel.pixelData(0, 0, w, h))
+
+    def read(y, rows):
+        return _gray_qimage(bytes(sel.pixelData(0, y, width, rows)), width, rows)
+
+    return _scaled_in_strips(read, width, height, w, h)[::4]
+
+
 def _label_tree(group):
     return [(n.uniqueId().toString(), n.colorLabel(), n.visible(),
              _label_tree(n) if n.type() == "grouplayer" else None)
