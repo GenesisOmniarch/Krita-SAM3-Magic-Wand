@@ -1,6 +1,6 @@
 # Krita SAM3 Magic Wand
 
-**[最新版のリリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest)** · [一式 ZIP をダウンロード（v2.0.0）](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/download/v2.0.0/SAM3MagicWand-2.0.0.zip) · [全リリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases) · [モデルの入手先](https://huggingface.co/facebook/sam3.1)
+**[最新リリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest)** · [全リリース](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases) · [モデルの入手先](https://huggingface.co/facebook/sam3.1)
 
 **SAM 3.1(`sam3.1_multiplex.pt`)で動く、Krita 用の「物体がわかる」マジックワンド**
 
@@ -15,6 +15,10 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 
 ## はじめに（Windows）
 
+> **v2.0.0 で初回クリック時に `offload_state_to_cpu` エラーが出た場合**
+> v2.0.1 で修正しました。Krita を終了し、v2.0.1 以降の一式 ZIP を展開して `install_windows.bat` を実行してください。モデルはそのまま使えます。プラグインだけの更新ではエンジンは更新されません。
+> リリースに修正版がない場合は [このブランチの ZIP](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/archive/refs/heads/claude/inspiring-feynman-uqg7n7.zip) を展開し、`scripts` 内の `install_windows.bat` を実行できます。
+
 初回は **プラグインとエンジンの一式 ZIP** と **モデルファイル `sam3.1_multiplex.pt`** の両方が必要です。モデルは ZIP に含まれていません。
 
 動作環境は Krita 5.2 以降（Windows 公式インストーラー版を想定）、NVIDIA GPU（CUDA 12.6 以上）、Krita とは別にインストールした Python 3.12 以上です。Python 3.12 は `winget install Python.Python.3.12` で導入できます。
@@ -23,7 +27,7 @@ Krita の自動選択ツール(マジックワンド)と同じように **キャ
 
 [最新リリースの **Assets**](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/latest) から `SAM3MagicWand-<版>.zip` をダウンロードし、右クリックして「すべて展開」を選びます。展開先に `install_windows.bat` があることを確認してください。
 
-- **初回インストール**には [SAM3MagicWand-2.0.0.zip](https://github.com/GenesisOmniarch/Krita-SAM3-Magic-Wand/releases/download/v2.0.0/SAM3MagicWand-2.0.0.zip)（v2.0.0）などの一式を使います。
+- **初回インストール**には、プラグインとエンジンが両方入った一式 ZIP（v2.0.1 以降）を使います。
 - `-krita-plugin.zip` はプラグインのみの更新用です。`Source code (zip)` は開発用のソースコードです。
 - `SHA256SUMS.txt` には配布 ZIP のチェックサムが記載されています。
 
@@ -58,9 +62,11 @@ venv\Scripts\python.exe -m sam3_wand_engine --check
 ### 4. Krita で有効にして試す
 
 1. Krita を起動し、**設定 → Krita の設定 → Python プラグインマネージャー** で「SAM3 Magic Wand」を有効にして Krita を再起動します。
-2. 画像を開き、**設定 → ドッキングパネル → SAM3 マジックワンド** を表示します。
-3. 手順 2 の場所にモデルを置いた場合は「エンジン」の「チェックポイント」を空欄のままにします。**「マジックワンド: オフ」** を押してオンにします。
-4. 初回はモデルの読み込みに数十秒かかります。画像内の物体をクリックし、輪郭に沿って選択範囲が表示されたら Enter で確定します。
+2. 画像を開き、ツールボックスの **SAM3** ボタンを押します。標準のマジックワンドは独立して使えます。
+3. 初回はモデルの読み込みに数十秒かかります。画像内の物体をクリックし、輪郭に沿って選択範囲が表示されたら Enter で確定します。
+4. ブラシや標準のマジックワンドなど、別のツールを選ぶと SAM3 が解除されます。
+
+設定を変更する場合は **設定 → ドッキングパネル → SAM3 マジックワンド** を開きます。手順 2 の場所にモデルを置いた場合は「エンジン」の「チェックポイント」を空欄のままにします。
 
 ### モデルの配置方法を選ぶ（任意）
 
@@ -68,7 +74,7 @@ venv\Scripts\python.exe -m sam3_wand_engine --check
 
 | 目的 | 手順 |
 |---|---|
-| D ドライブなどに置いたまま使う | `install_windows.bat` を実行します。診断で `checkpoint` だけが `NG` なら手順 4 に進み、オンにする前に **エンジン → チェックポイント** に `D:\AI Models\sam3.1_multiplex.pt` のようにファイルまで含めたパスを入力し、Enter を押します。すでに起動中なら「エンジン再起動」を押します。 |
+| D ドライブなどに置いたまま使う | `install_windows.bat` を実行します。診断で `checkpoint` だけが `NG` なら手順 4 に進み、SAM3 を選ぶ前に **設定 → ドッキングパネル → SAM3 マジックワンド → エンジン → チェックポイント** に `D:\AI Models\sam3.1_multiplex.pt` のようにファイルまで含めたパスを入力し、Enter を押します。すでに起動中なら「エンジン再起動」を押します。 |
 | 既存のモデルを標準の場所にコピーする | 展開先でコマンドプロンプトを開き、`install_windows.bat -Checkpoint "D:\AI Models\sam3.1_multiplex.pt"` を実行します。パスは実際の保存先に置き換えてください。 |
 | セットアップ中に自動ダウンロードする | Hugging Face でアクセス許可を取得し、`hf auth login` でログインしてから、展開先で `install_windows.bat -Download` を実行します。 |
 
@@ -131,10 +137,9 @@ bash scripts/setup_linux.sh --checkpoint "/path/to/sam3.1_multiplex.pt"
 物体を何度でも修正できます。選択範囲は結果が出るたびに Krita の選択範囲へ反映され、Krita の Undo
 履歴には標準のマジックワンドと同じく結果ごとに 1 ステップ積まれます。
 
-ツールのオン/オフは **ツール > スクリプト > SAM3 Magic Wand (on/off)** か Docker のボタンで行います
-(設定 > Krita の設定 > キーボードショートカット でショートカットを割り当てられます)。
-オンにすると Krita 側のアクティブツールは標準のマジックワンドに切り替わり(カーソルもワンド)、
-ツールボックスや他のツールのショートカットで別のツールを選ぶと自動でオフになります。
+ツールボックスの **SAM3** から直接選べます。メニュー操作は不要です。
+従来のドッキングパネルと **ツール → スクリプト → SAM3 マジックワンド (オン/オフ)** も使えます。
+ショートカットは **設定 → Krita の設定 → キーボードショートカット** で割り当てられます。
 
 ## 更新
 

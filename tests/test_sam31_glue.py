@@ -87,14 +87,22 @@ class FakePredictor:
         self.model = types.SimpleNamespace(
             tracker=types.SimpleNamespace(model=FakeTrackerModel(self)), image_only_det_thresh=0.5
         )
+        self.model.init_state = self.init_state
         self.break_hook = break_hook
         self._n = 0
+
+    def init_state(self, resource_path, offload_video_to_cpu=False, async_loading_frames=False):
+        assert not offload_video_to_cpu and not async_loading_frames
+        self.resource = resource_path
 
     def handle_request(self, request):
         self.requests.append(request)
         t = request["type"]
         if t == "start_session":
             assert isinstance(request["resource_path"], list) and len(request["resource_path"]) == 1
+            # Sam3BasePredictor forwards this even when omitted by the caller.
+            self.model.init_state(resource_path=request["resource_path"], offload_state_to_cpu=False,
+                                  offload_video_to_cpu=False, async_loading_frames=False)
             self._n += 1
             return {"session_id": f"s{self._n}"}
         if t == "add_prompt" and request.get("points") is not None:
@@ -269,3 +277,17 @@ def test_object_limit_is_reported_not_silent(engine):
     pred.handle_request = real
     out = engine.predict_points(h, 5, PointPrompt(np.array([[30, 20]], np.float32), np.array([1], np.int32)), False)
     assert out.max() > 0
+
+
+def test_offload_compatibility_is_instance_local(engine):
+    from sam3_wand_engine.engines.sam31 import _adapt_init_state
+
+    handle = engine.open(np.zeros((40, 60, 3), np.uint8))
+    engine.prepare(handle)
+    assert handle.interactive_sid and engine.predictor.resource == [handle.pil]
+    with pytest.raises(TypeError, match="offload_state_to_cpu"):
+        engine.predictor.model.init_state([], offload_state_to_cpu=True)
+    for fn in (lambda offload_state_to_cpu: offload_state_to_cpu, lambda **kw: kw):
+        model = types.SimpleNamespace(init_state=fn)
+        _adapt_init_state(model)
+        assert model.init_state is fn

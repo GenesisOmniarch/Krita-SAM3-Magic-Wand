@@ -128,7 +128,6 @@ Write-Host @"
 
 Next steps in Krita:
   1. Settings > Configure Krita > Python Plugin Manager: enable "SAM3 Magic Wand", restart Krita.
-  2. Settings > Dockers > "SAM3 Magic Wand" (tool options; shown in Japanese on a Japanese UI).
-  3. Tools > Scripts > "SAM3 Magic Wand (on/off)" - assign a shortcut in
-     Settings > Configure Krita > Keyboard Shortcuts if you like.
+  2. Open an image and click SAM3 in the Toolbox. Select any other tool to leave SAM3.
+  3. Optional settings: Settings > Dockers > "SAM3 Magic Wand".
 "@ -ForegroundColor Green

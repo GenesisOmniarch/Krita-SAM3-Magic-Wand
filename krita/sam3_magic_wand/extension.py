@@ -41,6 +41,11 @@ def _make_extension_class():
             action.toggled.connect(self._toggled)
             self._actions.append(action)
 
+            # Krita can still be constructing its docks during createActions.
+            from .toolbox import schedule_install
+
+            schedule_install(window.qwindow(), get_tool())
+
         def _toggled(self, on):
             from .tool import get_tool
 

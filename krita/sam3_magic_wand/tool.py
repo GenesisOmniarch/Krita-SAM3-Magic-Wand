@@ -144,7 +144,6 @@ class MagicWandTool(QObject):
         self._held_keys: set = set()
         self._tablet_until = 0.0
         self._message = ("", "", 0.0)
-        self._switching_tool = False
         self._hooked_actions: set = set()
         self._hooked_windows: set = set()
         self._last_xform = None
@@ -188,8 +187,6 @@ class MagicWandTool(QObject):
         self._hook_tool_actions()
         self._hook_window()
         self._attach()
-        if self.config.get("switch_tool"):
-            self._switch_to_wand_tool()
         self._tick.start()
         self.client.ensure_started()
         # capture the image now so that the embedding is ready for the first click
@@ -211,19 +208,6 @@ class MagicWandTool(QObject):
         self.set_active(False)
         self.client.shutdown()
 
-    def _switch_to_wand_tool(self) -> None:
-        try:
-            act = self.krita.action(kg.WAND_TOOL_ID)
-        except Exception:
-            act = None
-        if act is None:
-            return
-        self._switching_tool = True
-        try:
-            act.trigger()
-        finally:
-            self._switching_tool = False
-
     def _hook_tool_actions(self) -> None:
         """Turn the tool off when the user picks another Krita tool."""
         try:
@@ -244,7 +228,7 @@ class MagicWandTool(QObject):
             a.triggered.connect(self._on_tool_action)
 
     def _on_tool_action(self, *_args) -> None:
-        if self._switching_tool or not self.active:
+        if not self.active:
             return
         QTimer.singleShot(0, lambda: self.set_active(False))
 
@@ -427,6 +411,8 @@ class MagicWandTool(QObject):
     def _is_toolbox(w) -> bool:
         for _depth in range(8):
             if w is None:
+                return False
+            if w.objectName() == kg.SAM3_BUTTON_ID:
                 return False
             if w.objectName() == "ToolBox" or kg.class_name(w) in ("KoToolBoxButton", "KoToolBox", "KoToolBoxDocker"):
                 return True

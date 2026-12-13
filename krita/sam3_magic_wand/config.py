@@ -22,7 +22,6 @@ DEFAULTS = {
     "hover": True,
     "sample": "merged",  # "merged" | "layer"
     "min_score": 0.5,
-    "switch_tool": True,  # make Krita's own magic wand the active tool while on
     # refinement (pixels of the real image)
     "antialias": True,
     "grow": 0.0,

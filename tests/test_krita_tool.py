@@ -144,7 +144,7 @@ def start(rig):
 def test_click_modifiers_refine_undo_cancel(rig):
     start(rig)
     assert rig.tool.active
-    assert "KisToolSelectContiguous" in rig.krita.triggered  # Krita's own wand is the active tool
+    assert "KisToolSelectContiguous" not in rig.krita.triggered
     assert rig.tool.overlay is not None and rig.tool.overlay.parentWidget() is rig.canvas
 
     rig.click(50, 50)  # plain click: the red square
@@ -442,3 +442,47 @@ def test_engine_crash_and_restart(rig):
     rig.click(150, 50)
     assert rig.sel()[50, 150]
     assert not any(k == "error" for k, _t in flashes[-3:])
+
+
+def test_toolbox_sam3_is_independent(rig, monkeypatch):
+    from PyQt5.QtTest import QTest
+    from sam3_magic_wand import tool
+    from sam3_magic_wand.extension import _make_extension_class
+    from sam3_magic_wand.kritaglue import SAM3_BUTTON_ID
+    from sam3_magic_wand.toolbox import schedule_install
+
+    monkeypatch.setattr(tool, "_TOOL", rig.tool)
+    dock = rig.window.toolbox
+    grid = QtWidgets.QScrollArea()
+    dock.setWidget(grid)
+    native = QtWidgets.QToolButton()
+    grid.setWidget(native)
+    native.setCheckable(True)
+    native.setObjectName("KisToolSelectContiguous")
+    group = QtWidgets.QButtonGroup(grid)
+    group.addButton(native)
+    native.setChecked(True)
+    ext = _make_extension_class()(rig.krita)
+    ext.setup()
+    ext.createActions(rig.window)
+    schedule_install(rig.window.main, rig.tool)
+    wait(lambda: dock.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID))
+    sam = dock.findChild(QtWidgets.QToolButton, SAM3_BUTTON_ID)
+    assert len(dock.findChildren(QtWidgets.QToolButton, SAM3_BUTTON_ID)) == 1
+    assert native.isVisible() and sam.isVisible()
+    QTest.mouseClick(sam, Qt.LeftButton)
+    wait(lambda: rig.tool.client.state == "ready")
+    assert rig.tool.active and sam.isChecked() and not native.isChecked()
+    assert not rig.krita.triggered
+    QTest.mouseClick(sam, Qt.LeftButton)
+    QtWidgets.QApplication.processEvents()
+    assert rig.tool.active and sam.isChecked()
+    rig.click(50, 50)
+    assert rig.sel()[50, 50]
+    QTest.mouseClick(native, Qt.LeftButton)
+    wait(lambda: not rig.tool.active)
+    assert not sam.isChecked() and native.isChecked()
+    rig.tool.set_active(True)
+    rig.tool.set_active(False)
+    assert native.isChecked() and not sam.isChecked()
+    assert not rig.krita.triggered

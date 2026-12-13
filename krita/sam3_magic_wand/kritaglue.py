@@ -17,8 +17,7 @@ log = logging.getLogger(__name__)
 
 # Krita's canvas widgets (OpenGL and software rendering)
 CANVAS_CLASSES = ("KisOpenGLCanvas2", "KisQPainterCanvas")
-# the contiguous selection tool = Krita's own magic wand
-WAND_TOOL_ID = "KisToolSelectContiguous"
+SAM3_BUTTON_ID = "sam3_magic_wand_button"
 _TOOL_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9/]*$")
 
 

@@ -22,6 +22,8 @@ returned by the public API.
 from __future__ import annotations
 
 import importlib.util
+import inspect
+from functools import wraps
 import logging
 import os
 from typing import Any, Optional, Sequence
@@ -43,6 +45,31 @@ MAX_LOGIT_SIDE = 1536
 SESSION_EXPIRATION_SEC = 30 * 24 * 3600
 # Object id used to warm up the image embedding (never a client object id).
 _WARMUP_OBJ_ID = 2_000_000_000
+
+
+def _adapt_init_state(model) -> None:
+    """Sam3BasePredictor forwards a video-only flag even for still images.
+
+    Some SAM 3.1 multiplex builds lack this keyword. Adapt only this engine's
+    model, preserving native support and all errors raised inside init_state.
+    """
+    original = getattr(model, "init_state", None)
+    if original is None:
+        return
+    try:
+        params = inspect.signature(original).parameters
+    except (ValueError, TypeError):
+        return
+    if "offload_state_to_cpu" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return
+
+    @wraps(original)
+    def init_state(*args, **kwargs):
+        if kwargs.get("offload_state_to_cpu") is False:
+            del kwargs["offload_state_to_cpu"]
+        return original(*args, **kwargs)
+
+    model.init_state = init_state
 
 
 def _has_fa3() -> bool:
@@ -126,6 +153,7 @@ class Sam31Engine(Engine):
         self.checkpoint = checkpoint
         self.device = f"cuda:{torch.cuda.current_device()} ({torch.cuda.get_device_name()})"
         model = self.predictor.model
+        _adapt_init_state(model)
         # allow lower-confidence instances through; the client filters by score
         if hasattr(model, "image_only_det_thresh"):
             model.image_only_det_thresh = float(concept_threshold)
