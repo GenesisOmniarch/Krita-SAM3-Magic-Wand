@@ -6,6 +6,8 @@ tool options.  The model runs in a child process that talks to Krita through
 pipes only (no server, no port).
 """
 
-from .extension import register
+__version__ = "2.0.0"
+
+from .extension import register  # noqa: E402
 
 register()

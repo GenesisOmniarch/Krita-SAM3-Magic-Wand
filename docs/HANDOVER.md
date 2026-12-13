@@ -199,6 +199,9 @@ Krita (Windows, 公式インストーラ)
 
 ## 9. 開発環境・運用ルール
 
+- リリース: `python scripts/build_release.py` で `dist/` に 2 つの zip(プラグインのみ / 一式)と SHA256SUMS.txt を作り、
+  GitHub Releases にタグ `v<版>` で添付する。プラグイン zip は Krita の plugin_importer.py が要求する
+  ディレクトリエントリ(`sam3_magic_wand/`)付き(tests/test_release.py で検査)。版は 3 か所で揃える。
 - 作業ブランチ: `claude/inspiring-feynman-uqg7n7`(ここにコミット・push)。PR はユーザーの指示があるまで作らない。
 - テスト実行: `python3 -m pytest -q`(`pip install numpy scipy pillow pytest PyQt5`。
   `tests/conftest.py` が `engine/`・`krita/`・`tests/` を `sys.path` に追加)。
