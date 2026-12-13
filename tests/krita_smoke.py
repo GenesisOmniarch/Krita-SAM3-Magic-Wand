@@ -81,14 +81,14 @@ def check_toolbox():
                 0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height()).toImage()
             xf = tool.image_to_widget()
             dark = 0
+            # A clicked selection is a little larger than the square (its edge
+            # is smoothed), so look across a band on both sides of each edge.
             for t in range(26, 75, 2):
-                for ix, iy in ((t, 20), (20, t), (t, 80), (80, t)):
-                    c = xf.map(QtCore.QPointF(ix, iy)).toPoint()
-                    for dx in (-2, -1, 0, 1, 2):
-                        for dy in (-2, -1, 0, 1, 2):
-                            q = c + QtCore.QPoint(dx, dy)
-                            if img.rect().contains(q) and img.pixelColor(q).lightness() < 70:
-                                dark += 1
+                for k in range(-6, 7):
+                    for ix, iy in ((t, 20 + k), (20 + k, t), (t, 80 + k), (80 + k, t)):
+                        q = xf.map(QtCore.QPointF(ix + 0.5, iy + 0.5)).toPoint()
+                        if img.rect().contains(q) and img.pixelColor(q).lightness() < 70:
+                            dark += 1
             return dark
 
         assert tool.canvas.rect().contains(pos)
