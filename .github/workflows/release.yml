@@ -1,4 +1,4 @@
-name: Verify SAM3 options in the native Krita tool docker
+name: Verify SAM3 independently with the contiguous tool hidden
 on:
   push:
     branches: ["release/v2.1.0"]

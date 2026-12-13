@@ -587,7 +587,7 @@ class MagicWandTool(QObject):
 
     def _with_color_options(self, obj):
         if obj["type"] in ("color", "boundary"):
-            for name in ("tolerance", "spread", "contiguous", "boundary"):
+            for name in ("tolerance", "spread", "contiguous", "boundary", "gap"):
                 obj[name] = self.config.get(name)
         return obj
 

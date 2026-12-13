@@ -494,7 +494,7 @@ class Service:
         if req.get("ephemeral"):
             self._drop_objects(e, doc, set())
 
-        guide = e.preview_rgb(oh, ow) if post.edge_refine > 0 else None
+        guide = e.preview_rgb(oh, ow) if post.edge_refine > 0 or (post.grow > 0 and post.dark_stop > 0) else None
         alpha = postprocess(sel, post, scale=scale, guide_rgb=guide)
         align = 4 if mode == "preview" else 1
         result = {
@@ -620,7 +620,7 @@ class Service:
         if crop is not None and crop[0].any():
             m, x0, y0 = crop
             guide = None
-            if post.edge_refine > 0:
+            if post.edge_refine > 0 or (post.grow > 0 and post.dark_stop > 0):
                 guide = e.preview_rgb(oh, ow)[y0 : y0 + m.shape[0], x0 : x0 + m.shape[1]]
             a = postprocess(m, post, scale=scale, guide_rgb=guide)
             if color_alpha is not None and o.get("spread", 100) < 100:

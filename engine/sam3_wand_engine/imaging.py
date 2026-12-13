@@ -123,6 +123,7 @@ class PostParams:
     fill_holes: float = 0.0  # max hole area to fill (px^2); <0 = fill every hole
     min_island: float = 0.0  # remove disconnected parts smaller than this (px^2)
     grow: float = 0.0  # >0 grow, <0 shrink (px)
+    dark_stop: float = 0.0  # luminance threshold, 0 disables the barrier
     smooth: float = 0.0  # boundary smoothing radius (px)
     antialias: bool = True
     edge_refine: float = 0.0  # guided-filter radius (px); 0 = off
@@ -132,7 +133,7 @@ class PostParams:
     def from_dict(cls, d: dict | None) -> "PostParams":
         d = d or {}
         p = cls()
-        for k in ("fill_holes", "min_island", "grow", "smooth", "edge_refine", "feather"):
+        for k in ("fill_holes", "min_island", "grow", "dark_stop", "smooth", "edge_refine", "feather"):
             if k in d and d[k] is not None:
                 setattr(p, k, float(d[k]))
         if "antialias" in d:
@@ -234,7 +235,12 @@ def postprocess(
     if params.smooth > 0:
         m = smooth_boundary(m, params.smooth * scale)
     if params.grow:
-        m = grow_shrink(m, params.grow * scale)
+        grown = grow_shrink(m, params.grow * scale)
+        if params.grow > 0 and params.dark_stop > 0 and guide_rgb is not None:
+            # Keep the original, but only grow into connected, brighter pixels.
+            allowed = grown & (luminance(guide_rgb) * 255 > params.dark_stop)
+            grown = ndi.binary_propagation(m, mask=m | allowed)
+        m = grown
 
     soft: np.ndarray
     if params.edge_refine > 0 and guide_rgb is not None and m.any() and not m.all():
@@ -319,6 +325,15 @@ def color_selection(rgb, obj, full_width, full_height):
         ref = target if boundary else patch[iy, ix]
         diff = np.abs(np.subtract(patch, ref, dtype=np.int16)).max(axis=2)
         valid = diff > tol if boundary else diff <= tol
+        if boundary and obj.get("gap", 0) > 0:
+            # Bridge short horizontal/vertical breaks without thickening the ink.
+            ink = ~valid
+            for axis, ratio in ((0, h / full_height), (1, w / full_width)):
+                n = round(min(64, obj["gap"]) * ratio)
+                if n:
+                    thick = ndi.maximum_filter1d(ink, n + 1, axis=axis, mode="constant")
+                    closed = ndi.minimum_filter1d(thick, n + 1, axis=axis, mode="constant", origin=-(n % 2))
+                    valid &= ~closed
         if not valid[iy, ix]:
             continue
         if boundary or obj.get("contiguous", True):

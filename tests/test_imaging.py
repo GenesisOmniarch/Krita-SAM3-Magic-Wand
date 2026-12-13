@@ -133,3 +133,29 @@ def test_edge_and_bbox():
 def test_params_from_dict():
     p = PostParams.from_dict({"grow": "3", "antialias": False, "feather": None})
     assert p.grow == 3.0 and p.antialias is False and p.feather == 0.0
+
+
+def test_stop_growth_at_dark_lines():
+    rgb = np.full((30, 30, 3), 255, np.uint8)
+    rgb[:, 15] = 20
+    seed = np.zeros((30, 30), bool)
+    seed[15, 12] = True
+    p = PostParams.from_dict({"antialias": False, "grow": 8, "dark_stop": 32})
+    a = postprocess(seed, p, guide_rgb=rgb)
+    assert a[15, 14] and not a[:, 15:].any()
+    p.dark_stop = 0
+    assert postprocess(seed, p, guide_rgb=rgb)[15, 18]
+
+
+@pytest.mark.parametrize("gap", [1, 2, 3])
+def test_boundary_gap_does_not_leak_or_thicken_lines(gap):
+    from sam3_wand_engine.imaging import color_selection
+
+    rgb = np.full((20, 20, 3), 255, np.uint8)
+    rgb[10] = 0
+    rgb[10, 8:8 + gap] = 255
+    obj = {"type": "boundary", "points": [[5, 5, 1]], "gap": gap - 1}
+    assert color_selection(rgb, obj, 20, 20)[14, 5]
+    obj["gap"] = gap
+    m = color_selection(rgb, obj, 20, 20)
+    assert m[:10].all() and not m[10:].any()

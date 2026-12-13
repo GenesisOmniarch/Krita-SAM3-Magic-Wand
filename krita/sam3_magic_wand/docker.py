@@ -105,6 +105,8 @@ class WandPanel(QtWidgets.QWidget):
         self.tolerance = _spin(0, 255, 1, 0)
         self.spread = _spin(0, 100, 1, 0, "%")
         self.contiguous = QtWidgets.QCheckBox(_("Contiguous only"))
+        self.gap = _spin(0, 64, 1, 0, _("px"))
+        self.gap.valueChanged.connect(lambda v: self._set_post("gap", int(v)))
         self.boundary = QtWidgets.QPushButton()
         self.boundary.clicked.connect(self._choose_boundary)
         self.tolerance.valueChanged.connect(lambda v: self._set_post("tolerance", int(v)))
@@ -115,6 +117,7 @@ class WandPanel(QtWidgets.QWidget):
         cf.addRow(_("Spread"), self.spread)
         cf.addRow(self.contiguous)
         cf.addRow(_("Boundary color"), self.boundary)
+        cf.addRow(_("Close gaps"), self.gap)
         form.addRow(self.color_options)
         sens_row = QtWidgets.QHBoxLayout()
         self.sens_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
@@ -147,7 +150,6 @@ class WandPanel(QtWidgets.QWidget):
         for key in ("hover_delay", "hover_opacity"):
             getattr(self, key).valueChanged.connect(lambda v, k=key: self._set(k, int(v)))
 
-
         # select by description
         desc = _Collapsible(_("Select by description"), True)
         row = QtWidgets.QHBoxLayout()
@@ -171,7 +173,6 @@ class WandPanel(QtWidgets.QWidget):
         self.text_go.clicked.connect(self._select_text)
         self.text.returnPressed.connect(self._select_text)
         self.score.valueChanged.connect(self._score_changed)
-
 
         # objects of the current session
         objs = _Collapsible(_("Objects"), True)
@@ -209,11 +210,15 @@ class WandPanel(QtWidgets.QWidget):
         self.b_finish.clicked.connect(self.tool.finish)
         self.b_cancel.clicked.connect(self.tool.cancel)
 
-
         # refinement
         ref = _Collapsible(_("Refinement"), True)
         self.antialias = QtWidgets.QCheckBox(_("Antialiasing"))
         self.grow = _spin(-200, 200, 1, 1, _("px"))
+        self.dark_stop = _spin(0, 255, 1, 0)
+        self.dark_stop.setSpecialValueText(_("Off"))
+        self.dark_stop.setToolTip(_("When growing, stop at pixels this dark or darker (1–255)"))
+        self.dark_stop.valueChanged.connect(lambda v: self._set_post("dark_stop", int(v)))
+        self.grow.valueChanged.connect(lambda v: self.dark_stop.setEnabled(v > 0))
         self.feather = _spin(0, 200, 1, 1, _("px"))
         self.smooth = _spin(0, 64, 1, 1, _("px"))
         self.hole_limit = _spin(0, 100_000_000, 16, 0, _("px") + "²")
@@ -224,6 +229,7 @@ class WandPanel(QtWidgets.QWidget):
         self.edge_refine.setToolTip(_("Follow fine edges (hair, fur) of the image"))
         ref.form.addRow(self.antialias)
         ref.form.addRow(_("Grow / shrink"), self.grow)
+        ref.form.addRow(_("Stop at dark lines"), self.dark_stop)
         ref.form.addRow(_("Feather"), self.feather)
         ref.form.addRow(_("Smooth"), self.smooth)
         ref.form.addRow(self.fill_holes)
@@ -294,11 +300,12 @@ class WandPanel(QtWidgets.QWidget):
             for key in ("mode", "operation"):
                 combo = getattr(self, key)
                 combo.setCurrentIndex(max(0, combo.findData(c.get(key))))
-            for key in ("tolerance", "spread", "smooth", "hole_limit", "hover_delay", "hover_opacity"):
+            for key in ("tolerance", "spread", "gap", "dark_stop", "smooth", "hole_limit", "hover_delay", "hover_opacity"):
                 getattr(self, key).setValue(c.get(key))
             self.limit_selection.setChecked(c.get("limit_selection"))
             self.contiguous.setChecked(c.get("contiguous"))
             self.hole_limit.setEnabled(c.get("fill_holes"))
+            self.dark_stop.setEnabled(c.get("grow") > 0)
             self._mode_controls()
             self.hover.setChecked(c.get("hover"))
             self.sample.setCurrentIndex(max(0, self.sample.findData(c.get("sample"))))
@@ -359,8 +366,8 @@ class WandPanel(QtWidgets.QWidget):
         self.sens_slider.setEnabled(mode == "object")
         self.hover_delay.setEnabled(self.config.get("hover"))
         self.hover_opacity.setEnabled(self.config.get("hover"))
-        for widget in (self.boundary, self.spread):
-            visible = mode == ("boundary" if widget is self.boundary else "color")
+        for widget in (self.boundary, self.gap, self.spread):
+            visible = mode == ("boundary" if widget is not self.spread else "color")
             self.color_options.layout().labelForField(widget).setVisible(visible)
             widget.setVisible(visible)
         self.contiguous.setVisible(mode == "color")
@@ -378,7 +385,7 @@ class WandPanel(QtWidgets.QWidget):
     def _reset(self):
         # Keep paths, runtime settings, and the current selection intact.
         keys = ("operation", "mode", "sample", "limit_selection", "contiguous", "boundary", "tolerance",
-                "spread", "hover", "hover_delay", "hover_opacity", "antialias", "grow", "feather",
+                "spread", "gap", "dark_stop", "hover", "hover_delay", "hover_opacity", "antialias", "grow", "feather",
                 "smooth", "edge_refine", "fill_holes", "hole_limit", "min_island")
         changed_source = self.config.get("sample") != DEFAULTS["sample"]
         for key in keys:
