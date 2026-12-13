@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import os
 import time
 
 from . import kritaglue as kg
@@ -39,6 +40,29 @@ from .qt_compat import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def enable_file_log() -> str | None:
+    """Write the plug-in's log (clicks, mask results, selection updates) to
+    plugin.log next to engine.log, so a failing click can be diagnosed."""
+    from logging.handlers import RotatingFileHandler
+
+    from . import config as cfg
+
+    pkg = logging.getLogger(__package__)
+    if any(getattr(h, "_sam3_file", False) for h in pkg.handlers):
+        return None
+    try:
+        os.makedirs(cfg.data_dir(), exist_ok=True)
+        path = os.path.join(cfg.data_dir(), "plugin.log")
+        h = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=1, encoding="utf-8")
+    except OSError:
+        return None
+    h._sam3_file = True
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    pkg.addHandler(h)
+    pkg.setLevel(logging.INFO)
+    return path
 
 DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
 HOVER_MAX_SIDE = 1024
@@ -155,6 +179,7 @@ class MagicWandTool(QObject):
         self._last_xform = None
 
         self._tracking_before = None
+        self._hover_errors = 0
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
         self._hover_timer.timeout.connect(self._send_hover)
@@ -656,6 +681,8 @@ class MagicWandTool(QObject):
 
     def click(self, x, y, right=False, shift=False, alt=False, ctrl=False) -> None:
         """A click at image pixel (x, y)."""
+        log.info("click (%.1f, %.1f) right=%s shift=%s alt=%s ctrl=%s mode=%s operation=%s engine=%s",
+                 x, y, right, shift, alt, ctrl, self.config.get("mode"), self.config.get("operation"), self.client.state)
         self._check_session()
         similar = self.config.get("mode") == "similar"
         if right or ctrl:
@@ -676,6 +703,8 @@ class MagicWandTool(QObject):
         self._new_object(op, point=(x, y), similar=similar)
 
     def box_select(self, box, shift=False, alt=False, ctrl=False) -> None:
+        log.info("box %s shift=%s alt=%s ctrl=%s mode=%s", [round(v, 1) for v in box], shift, alt, ctrl,
+                 self.config.get("mode"))
         self._check_session()
         similar = self.config.get("mode") == "similar"
         s = self.session
@@ -818,6 +847,8 @@ class MagicWandTool(QObject):
             if not self._start_session(replace):
                 return
         sop = "add" if replace else op
+        log.info("new object op=%s (as %s) in %s, selection before: %s", op, sop, self.session.name,
+                 kg.selection_bounds(self.session.original))
         d = self.session.doc
         if text is not None:
             d.new_concept_object(sop, text=text, min_score=self.config.get("min_score"))
@@ -846,11 +877,14 @@ class MagicWandTool(QObject):
         s, self.session = self.session, None
         if s is None:
             return
+        if s.requested:
+            log.info("%s ended with %d mask(s) still pending (cancel=%s)", s.name, len(s.requested), cancel)
         for oid in list(s.requested):
             self.client.cancel(("mask", s.name, oid))
         if cancel and s.applied is not None:
             try:
-                s.kdoc.setSelection(s.original.duplicate() if s.original is not None else None)
+                kg.set_document_selection(s.kdoc, s.original.duplicate() if s.original is not None else None,
+                                          self.krita)
             except Exception as exc:
                 log.warning("restoring the selection failed: %s", exc)
         self.sessionChanged.emit()
@@ -877,6 +911,7 @@ class MagicWandTool(QObject):
             if (cur is not None and cur[0] == key) or s.requested.get(o["id"]) == key:
                 continue
             s.requested[o["id"]] = key
+            log.info("request mask %s/%s type=%s op=%s image=%s", s.name, o["id"], o["type"], o["op"], s.image.image_id)
             params = {
                 "image_id": s.image.image_id,
                 "doc": s.name,
@@ -897,8 +932,12 @@ class MagicWandTool(QObject):
 
     def _on_mask(self, s: Session, oid: int, key: str, ok, result, payload, error) -> None:
         if s is not self.session or s.requested.get(oid) != key:
+            log.info("mask %s/%s superseded (ok=%s)", s.name, oid, ok)
             return  # superseded
         del s.requested[oid]
+        log.info("mask %s/%s ok=%s empty=%s box=%s %s ms error=%s", s.name, oid, ok,
+                 (result or {}).get("empty"), [(result or {}).get(k) for k in ("x", "y", "width", "height")],
+                 (result or {}).get("_elapsed_ms"), error)
         if not ok:
             if result is None:
                 # the engine stopped or crashed: its state is shown instead, and
@@ -934,6 +973,10 @@ class MagicWandTool(QObject):
         for o in objs:
             m = s.masks.get(o["id"])
             if m is None or m[0] != object_key(o, post):
+                if m is not None and o["id"] not in s.requested:
+                    # a stale mask that nobody is fetching any more: fetch it
+                    log.info("mask %s/%s is stale, requesting it again", s.name, o["id"])
+                    QTimer.singleShot(0, self._request_masks)
                 return  # wait for the rest
             comp.append((o["id"], o["op"], m[0]))
         limit = self.config.get("limit_selection") and not kg.is_empty_selection(s.original)
@@ -961,10 +1004,10 @@ class MagicWandTool(QObject):
                 else:
                     final.intersect(sel)
         try:
-            if kg.is_empty_selection(final):
-                s.kdoc.setSelection(None)
-            else:
-                s.kdoc.setSelection(final)
+            log.info("apply %s: %d object(s) -> %s", s.name, len(comp),
+                     "empty" if kg.is_empty_selection(final) else kg.selection_bounds(final))
+            kg.set_document_selection(s.kdoc, final, self.krita)
+            if not kg.is_empty_selection(final):
                 s.had_selection = True
             s.applied_limit = limit
             s.applied = comp
@@ -1118,6 +1161,10 @@ class MagicWandTool(QObject):
                            callback=functools.partial(self._on_hover, img.image_id, gen), slot="hover", priority=P_HOVER)
 
     def _on_hover(self, image_id, gen, ok, result, payload, error) -> None:
+        if not ok and result is not None:
+            self._hover_errors += 1
+            if self._hover_errors in (1, 10, 100) or self._hover_errors % 1000 == 0:
+                log.warning("preview failed (%d times): %s", self._hover_errors, error)
         if not ok or not self.active or self.image is None or image_id != self.image.image_id:
             return
         if gen != self._hover_gen:

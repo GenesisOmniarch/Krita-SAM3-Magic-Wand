@@ -101,6 +101,54 @@ def make_selection(payload: bytes, x: int, y: int, w: int, h: int):
     return s
 
 
+def _invalidate_outline(sel) -> None:
+    """Make Krita recompute the selection's marching ants.
+
+    Selection.setPixelData writes pixels without touching the outline cache,
+    which a new selection starts with as *valid and empty*, and the boolean
+    ops keep it so: Krita then has the selection but draws no ants.  The
+    invert filter is the one libkis call that invalidates the cache; run
+    twice it leaves the pixels as they were.  It only takes that path for a
+    selection bound to the image (one that came from the document)."""
+    sel.invert()
+    sel.invert()
+
+
+def set_document_selection(doc, sel, krita=None) -> int:
+    """Document.setSelection that keeps the marching ants right.
+    Returns the number of undo steps it took (normally 1)."""
+    if is_empty_selection(sel):
+        doc.setSelection(None)
+        return 1
+    current = doc.selection()
+    if not is_empty_selection(current):
+        # a copy of the image's selection is bound to the image: rebuild ours
+        # in it so the invert filter invalidates its outline, then set it once
+        tmp = current.duplicate()
+        tmp.clear()
+        tmp.add(sel)
+        _invalidate_outline(tmp)
+        doc.setSelection(tmp)
+        return 1
+    # nothing bound to the image yet: setSelection binds ``sel`` itself (the
+    # document keeps that very selection), then fix its outline in place and
+    # have the canvas look at it again
+    doc.setSelection(sel)
+    _invalidate_outline(sel)
+    action = None
+    try:
+        action = (krita or krita_instance()).action("toggle_display_selection")
+    except Exception:
+        action = None
+    if action is not None:
+        # KisSelectionDecoration::setVisible re-reads the (now invalid) outline
+        action.trigger()
+        action.trigger()
+        return 1
+    doc.setSelection(sel.duplicate())
+    return 2
+
+
 def empty_selection():
     from krita import Selection
 

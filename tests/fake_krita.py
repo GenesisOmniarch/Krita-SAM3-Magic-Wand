@@ -16,12 +16,22 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 class Selection:
     shape = (1, 1)  # set by the test (document size)
 
+    # Like KisPixelSelection, a selection keeps a cached outline (the marching
+    # ants).  A new selection starts with a *valid* empty outline; setPixelData
+    # (KisPaintDevice::writeBytes) does not touch it, so it goes stale; boolean
+    # ops keep it valid only when both sides are.  Only the invert filter on a
+    # selection bound to an image (after Document.setSelection) invalidates it,
+    # which makes Krita recompute the outline.
     def __init__(self, parent=None):
         self.a = np.zeros(Selection.shape, np.uint8)
+        self.outline_valid = True
+        self.outline_stale = False
+        self.image_bounded = False
 
     def duplicate(self):
         s = Selection()
         s.a = self.a.copy()
+        s.outline_valid, s.outline_stale, s.image_bounded = self.outline_valid, self.outline_stale, self.image_bounded
         return s
 
     def setPixelData(self, data, x, y, w, h):
@@ -30,21 +40,40 @@ class Selection:
         x0, y0 = max(0, x), max(0, y)
         x1, y1 = min(W, x + w), min(H, y + h)
         self.a[y0:y1, x0:x1] = arr[y0 - y : y1 - y, x0 - x : x1 - x]
+        if self.outline_valid and arr.any():
+            self.outline_stale = True
+
+    def _combine_outline(self, o):
+        self.outline_valid = self.outline_valid and o.outline_valid
+        self.outline_stale = self.outline_valid and (self.outline_stale or o.outline_stale)
+
+    def clear(self):
+        self.a[...] = 0
+        self.outline_valid, self.outline_stale = True, False
+
+    def invert(self):
+        self.a = (255 - self.a).astype(np.uint8)
+        if self.image_bounded:  # KisInvertSelectionFilter: pixel-wise + invalidateOutlineCache()
+            self.outline_valid, self.outline_stale = False, False
 
     def pixelData(self, x, y, w, h):
         return QtCore.QByteArray(self.a[y : y + h, x : x + w].tobytes())
 
     def add(self, o):
         self.a = np.maximum(self.a, o.a)
+        self._combine_outline(o)
 
     def subtract(self, o):
         self.a = (self.a.astype(np.uint16) * (255 - o.a) // 255).astype(np.uint8)
+        self._combine_outline(o)
 
     def intersect(self, o):
         self.a = np.minimum(self.a, o.a)
+        self._combine_outline(o)
 
     def symmetricdifference(self, o):
         self.a = np.abs(self.a.astype(np.int16) - o.a).astype(np.uint8)
+        self._combine_outline(o)
 
     def _bbox(self):
         ys, xs = np.nonzero(self.a)
@@ -91,6 +120,7 @@ class Document:
         self.rgba = np.ascontiguousarray(rgba)
         self._sel = None
         self.set_calls = 0
+        self.ants_ok = True  # what KisSelectionDecoration shows matches the selection
         self.root = Node(self, None)
         self.layer = Node(self, None)
         Selection.shape = rgba.shape[:2]
@@ -119,8 +149,25 @@ class Document:
         return self._sel
 
     def setSelection(self, sel):
+        # like libkis: the document keeps the very same KisSelection, bound to the image
         self.set_calls += 1
-        self._sel = sel.duplicate() if sel is not None else None
+        self._sel = sel
+        if sel is not None:
+            sel.image_bounded = True
+        self.decorate()
+
+    def decorate(self):
+        """KisSelectionDecoration::selectionChanged: a valid outline is drawn as
+        is (empty if stale); an invalid one is recomputed from the pixels."""
+        s = self._sel
+        if s is None or not s.a.any():
+            self.ants_ok = True
+            return
+        if s.outline_valid:
+            self.ants_ok = not s.outline_stale
+        else:
+            s.outline_valid, s.outline_stale = True, False
+            self.ants_ok = True
 
 
 class View(QtCore.QObject):
@@ -197,13 +244,19 @@ class Krita(QtCore.QObject):
         self.window = None
         self.settings = {}
         self._actions = {}
-        for name in ("KisToolSelectContiguous", "KritaShape/KisToolBrush", "edit_undo"):
+        for name in ("KisToolSelectContiguous", "KritaShape/KisToolBrush", "edit_undo", "toggle_display_selection"):
             a = QtWidgets.QAction(name)
             a.setObjectName(name)
             self._actions[name] = a
         self.triggered = []
         for name, a in self._actions.items():
             a.triggered.connect(lambda *_x, n=name: self.triggered.append(n))
+        self._actions["toggle_display_selection"].triggered.connect(self._redecorate)
+
+    def _redecorate(self, *_args):
+        doc = self.window.view.document() if self.window is not None else None
+        if doc is not None:
+            doc.decorate()
 
     @classmethod
     def instance(cls):

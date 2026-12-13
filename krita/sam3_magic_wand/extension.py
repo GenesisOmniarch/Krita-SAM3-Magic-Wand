@@ -9,7 +9,9 @@ def _make_extension_class():
     class Sam3MagicWandExtension(Extension):
         def setup(self):
             from .qt_compat import QtWidgets
-            from .tool import get_tool
+            from .tool import enable_file_log, get_tool
+
+            enable_file_log()
 
             app = QtWidgets.QApplication.instance()
             if app is not None:

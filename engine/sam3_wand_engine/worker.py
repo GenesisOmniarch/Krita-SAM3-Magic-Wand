@@ -24,6 +24,7 @@ Methods (``params`` -> ``result``):
 from __future__ import annotations
 
 import logging
+import time
 import os
 import sys
 import threading
@@ -146,7 +147,20 @@ class Worker:
         return self.service.prepare(str(params.get("image_id")))
 
     def m_object_mask(self, params, payload):
-        return self.service.object_mask(params, payload)
+        t0 = time.perf_counter()
+        try:
+            result, data = self.service.object_mask(params, payload)
+        except Exception as exc:
+            log.warning("object_mask doc=%s failed: %s", params.get("doc"), exc)
+            raise
+        # one line per click (hover previews only at debug level)
+        level = logging.DEBUG if params.get("doc") == "hover" else logging.INFO
+        obj = params.get("object") or {}
+        log.log(level, "object_mask doc=%s type=%s mode=%s empty=%s box=%s instances=%s %.0f ms",
+                params.get("doc"), obj.get("type"), (params.get("output") or {}).get("mode"),
+                result.get("empty"), [result.get(k) for k in ("x", "y", "width", "height")],
+                len((result.get("info") or {}).get("instances") or []), (time.perf_counter() - t0) * 1000.0)
+        return result, data
 
     def m_release(self, params, payload):
         return self.service.release(str(params.get("image_id")))

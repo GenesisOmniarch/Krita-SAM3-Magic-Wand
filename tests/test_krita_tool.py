@@ -516,7 +516,8 @@ def test_toolbox_sam3_is_independent(rig, monkeypatch):
     rig.tool.set_active(True)
     rig.tool.set_active(False)
     assert native.isChecked() and not sam.isChecked()
-    assert not rig.krita.triggered
+    # no Krita tool was switched (redrawing the selection's ants is not one)
+    assert not [n for n in rig.krita.triggered if n != "toggle_display_selection"]
     assert sam in rig.tool.toolbox_buttons
     sam.deleteLater()
     QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
@@ -841,3 +842,51 @@ def test_box_preview_survives_dragging_past_the_image_edge(rig):
     rig.mouse(QtCore.QEvent.MouseButtonRelease, 215, 130)
     rig.settle()
     assert rig.sel()[50, 150] and rig.tool.hover_view() is None
+
+
+def test_click_is_traced_in_plugin_and_engine_logs(rig, tmp_path):
+    import logging
+    from sam3_magic_wand import config as cfg
+    from sam3_magic_wand.tool import enable_file_log
+    pkg = logging.getLogger("sam3_magic_wand")
+    for h in [h for h in pkg.handlers if getattr(h, "_sam3_file", False)]:
+        pkg.removeHandler(h)  # (the extension's setup may have added one already)
+        h.close()
+    path = enable_file_log()
+    try:
+        assert path == os.path.join(cfg.data_dir(), "plugin.log")
+        start(rig)
+        rig.click(50, 50)
+        assert rig.sel()[50, 50]
+        for h in logging.getLogger("sam3_magic_wand").handlers:
+            h.flush()
+        text = open(path, encoding="utf-8").read()
+        for step in ("click (50.0, 50.0)", "new object op=replace", "request mask session",
+                     "ok=True empty=False", "apply session"):
+            assert step in text, step
+        rig.tool.client.shutdown()
+        engine = open(cfg.log_path(), encoding="utf-8", errors="replace").read()
+        assert "object_mask doc=session" in engine and "empty=False" in engine
+    finally:
+        pkg = logging.getLogger("sam3_magic_wand")
+        for h in [h for h in pkg.handlers if getattr(h, "_sam3_file", False)]:
+            pkg.removeHandler(h)
+            h.close()
+
+
+@pytest.mark.parametrize("mode", ["object", "similar", "color"])
+def test_clicked_selection_shows_marching_ants(rig, mode):
+    # Selection.setPixelData leaves Krita's cached outline "valid" but empty:
+    # the selection exists, yet no marching ants are drawn.
+    rig.config.set("mode", mode)
+    start(rig)
+    rig.click(50, 50)
+    assert rig.sel()[50, 50]
+    assert rig.doc.ants_ok
+    rig.click(150, 50, mods=Qt.ShiftModifier)  # on top of an existing selection
+    assert rig.sel()[50, 150] and rig.sel()[50, 50]
+    assert rig.doc.ants_ok
+    rig.key(Qt.Key_Return)
+    rig.click(150, 50)  # a fresh replace
+    assert rig.sel()[50, 150] and not rig.sel()[50, 50]
+    assert rig.doc.ants_ok
