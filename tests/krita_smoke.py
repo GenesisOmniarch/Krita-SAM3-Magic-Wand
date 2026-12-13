@@ -99,6 +99,26 @@ def check_toolbox():
             sel.setPixelData(QtCore.QByteArray(b"\xff" * (60 * 60)), 20, 20, 60, 60)
             return sel
 
+        def dump_views(name):
+            """Print what is on screen (base64 PNG) to inspect the drawing."""
+            import base64
+            xf = tool.image_to_widget()
+            r = QtCore.QRect(xf.map(QtCore.QPointF(0, 0)).toPoint(),
+                             xf.map(QtCore.QPointF(200, 120)).toPoint()).normalized().adjusted(-20, -20, 20, 20)
+            shots = {"canvas": tool.canvas.grab(r)}
+            top = tool.canvas.mapToGlobal(r.topLeft())
+            screen = QtWidgets.QApplication.primaryScreen()
+            shots["screen"] = screen.grabWindow(0, top.x(), top.y(), r.width(), r.height())
+            print("Canvas widget", type(tool.canvas).__name__, tool.canvas.metaObject().className(),
+                  tool.canvas.size(), "rect", r, flush=True)
+            for kind, pix in shots.items():
+                buf = QtCore.QBuffer()
+                buf.open(QtCore.QIODevice.WriteOnly)
+                pix.toImage().save(buf, "PNG")
+                data = base64.b64encode(bytes(buf.data())).decode()
+                for i in range(0, len(data), 4000):
+                    print("IMG", name.replace(" ", "_"), kind, i // 4000, data[i:i + 4000], flush=True)
+
         native = Selection()
         native.select(20, 20, 60, 60, 255)
         controls = {}
@@ -111,6 +131,7 @@ def check_toolbox():
                 QTest.qWait(300)
             make()
             controls[name] = ants_on_square_edge()
+            dump_views(name)
             print("Control", name, "ants", controls[name], "selection", doc.selection() and
                   (doc.selection().x(), doc.selection().y(), doc.selection().width(), doc.selection().height()),
                   flush=True)
