@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 import numpy as np
+from scipy import ndimage as ndi
 
 from . import __version__
 from .engines.base import ConceptPrompt, Engine, PointPrompt
@@ -664,9 +665,11 @@ class Service:
             )
             payload = alpha.tobytes()
             if want_edge:
-                # Krita draws its marching ants around every pixel that is
-                # selected at all: so does the preview's outline
-                payload += (edge_of(alpha > 0).astype(np.uint8) * 255).tobytes()
+                # the outline of the area that is selected at all (as far as
+                # Krita's marching ants go), around the outside only: rings
+                # around every small hole of a textured area would turn the
+                # preview into noise, while the area is almost all selected
+                payload += (edge_of(ndi.binary_fill_holes(alpha > 0)).astype(np.uint8) * 255).tobytes()
         result["edge"] = want_edge and alpha is not None
         result["timing_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         return result, payload
