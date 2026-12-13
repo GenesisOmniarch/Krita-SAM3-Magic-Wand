@@ -315,3 +315,130 @@ def test_docker_panel(rig):
     assert rig.doc.selection() is None
     panel.toggle.click()
     assert not rig.tool.active
+
+
+# -- robustness (found by the exhaustive check) ---------------------------------
+
+
+def test_other_window_canvas_does_not_steal_the_session(rig, app):
+    start(rig)
+    rig.click(50, 50)
+    assert rig.tool.session is not None
+    other = fake_krita.Window(fake_krita.View(fake_krita.Document(scene())))
+    try:
+        app.processEvents()
+        # hovering / wheeling over a view that is not active changes nothing
+        for et in (QtCore.QEvent.MouseMove, QtCore.QEvent.Enter):
+            if et == QtCore.QEvent.MouseMove:
+                ev = QtGui.QMouseEvent(et, QtCore.QPointF(50, 50), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+            else:
+                ev = QtCore.QEvent(et)
+            QtWidgets.QApplication.sendEvent(other.canvas, ev)
+        assert rig.tool.session is not None and rig.tool.canvas is rig.canvas
+        # a press there while it is not the active view goes to Krita untouched
+        other.canvas.received.clear()
+        ev = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, QtCore.QPointF(50, 50), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        QtWidgets.QApplication.sendEvent(other.canvas, ev)
+        assert QtCore.QEvent.MouseButtonPress in other.canvas.received
+        assert rig.tool.session is not None and rig.tool.canvas is rig.canvas
+        QtWidgets.QApplication.sendEvent(
+            other.canvas,
+            QtGui.QMouseEvent(QtCore.QEvent.MouseButtonRelease, QtCore.QPointF(50, 50), Qt.LeftButton, Qt.NoButton, Qt.NoModifier),
+        )
+        # once that window is the active one, a press there follows it
+        rig.krita.window = other
+        other.canvas.received.clear()
+        QtWidgets.QApplication.sendEvent(other.canvas, ev)
+        assert rig.tool.canvas is other.canvas and rig.tool.session is None
+        assert QtCore.QEvent.MouseButtonPress not in other.canvas.received
+        rig.tool._cancel_press()
+    finally:
+        rig.krita.window = rig.window
+        other.main.close()
+
+
+def test_lost_release_does_not_leave_the_press_stuck(rig):
+    start(rig)
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 50, 50)
+    assert rig.tool._press is not None
+    # the release went elsewhere (a popup, Alt+Tab...): the next move has no button
+    rig.mouse(QtCore.QEvent.MouseMove, 60, 60, Qt.NoButton, Qt.NoButton)
+    assert rig.tool._press is None
+    rig.click(150, 50)
+    assert rig.sel()[50, 150]
+    # focus loss during a press cancels it too
+    rig.mouse(QtCore.QEvent.MouseButtonPress, 50, 50)
+    QtWidgets.QApplication.sendEvent(rig.canvas, QtGui.QFocusEvent(QtCore.QEvent.FocusOut))
+    assert rig.tool._press is None
+
+
+def test_touch_synthesized_clicks_work(rig):
+    start(rig)
+
+    def ev(et, x, y, buttons):
+        p = rig.wpos(x, y)
+        return QtGui.QMouseEvent(et, p, p, p, Qt.LeftButton, buttons, Qt.NoModifier, Qt.MouseEventSynthesizedBySystem)
+
+    QtWidgets.QApplication.sendEvent(rig.canvas, ev(QtCore.QEvent.MouseButtonPress, 50, 50, Qt.LeftButton))
+    QtWidgets.QApplication.sendEvent(rig.canvas, ev(QtCore.QEvent.MouseButtonRelease, 50, 50, Qt.NoButton))
+    rig.settle()
+    assert rig.tool._press is None and rig.sel()[50, 50]
+
+
+def test_stale_hover_result_is_dropped(rig):
+    start(rig)
+    rig.mouse(QtCore.QEvent.MouseMove, 150, 50, Qt.NoButton, Qt.NoButton)
+    wait(lambda: rig.tool.client._inflight is not None and rig.tool.client._inflight.slot == "hover")
+    QtWidgets.QApplication.sendEvent(rig.canvas, QtCore.QEvent(QtCore.QEvent.Leave))  # left before the answer
+    rig.settle()
+    time.sleep(0.05)
+    rig.settle()
+    assert rig.tool._hover is None
+
+
+def test_unrelated_held_key_does_not_block_clicks(rig):
+    start(rig)
+    # a key press whose release we never see (released over another widget)
+    QtWidgets.QApplication.sendEvent(rig.canvas, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_A, Qt.NoModifier))
+    rig.click(50, 50)
+    assert rig.sel()[50, 50]
+
+
+def test_engine_forgetting_the_image_does_not_loop(rig):
+    start(rig)
+    tool = rig.tool
+    tool._ensure_image_sent = lambda ref: None  # the image never reaches the engine again
+    tool._sync_image = lambda: tool.image
+    tool.client.submit("release", {"image_id": tool.image.image_id})
+    rig.settle()
+    n_sent = []
+    real_submit = tool.client.submit
+
+    def counting(method, *a, **kw):
+        if method == "object_mask":
+            n_sent.append(1)
+        return real_submit(method, *a, **kw)
+
+    tool.client.submit = counting
+    tool.click(50, 50)
+    rig.settle()
+    assert 1 <= len(n_sent) <= 1 + 2
+    assert tool._message[1] == "error"
+
+
+def test_engine_crash_and_restart(rig):
+    start(rig)
+    rig.click(50, 50)
+    client = rig.tool.client
+    flashes = []
+    rig.tool.statusChanged.connect(lambda kind, text: flashes.append((kind, text)))
+    client._proc.kill()
+    wait(lambda: client.state == "error")
+    assert "engine stopped" not in [t for _k, t in flashes]
+    # the next click starts the engine again and works
+    rig.tool.restart_engine()
+    wait(lambda: client.state == "ready")
+    rig.settle()
+    rig.click(150, 50)
+    assert rig.sel()[50, 150]
+    assert not any(k == "error" for k, _t in flashes[-3:])

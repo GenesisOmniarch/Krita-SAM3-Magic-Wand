@@ -67,6 +67,7 @@ _JA = {
     "Ready": "準備完了",
     "Engine error": "エンジンエラー",
     "Segmenting…": "セグメント中…",
+    "stuck? Restart the engine in the docker": "止まっている場合はドッカーでエンジンを再起動",
     "Reading image…": "画像を読み込み中…",
     "Open a document first": "先にドキュメントを開いてください",
     "Python for the engine not found. Run scripts/setup_windows.ps1 or set the path under Engine.":

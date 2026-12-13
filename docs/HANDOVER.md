@@ -68,6 +68,10 @@ docs/protocol.md             stdio プロトコル仕様
 
 - 検証済み(この環境): 全テスト。setup_linux.sh --mock による venv 作成 → インストール済みプラグインが venv を
   自動検出 → 子プロセス起動 → クリックで選択、まで通しで確認。オーバーレイ描画をオフスクリーンで画像化して目視確認。
+- 網羅チェック(2 回目)で追加検証: SAM 3 実ソースとの突き合わせ(handle_request の各フィールド、矩形=ラベル 2/3、
+  出力キー、remove_object、オブジェクト上限時の挙動)、Krita ソースとの突き合わせ(ツールアクション名=ツール ID、
+  flakeTo*Transform、Document.thumbnail/projection)、ランダムイベント列ファズ(30 系列 x 250 イベント)、
+  エンジン強制終了→再起動、巨大画像(16000x12000 相当)の処理時間、PyQt6 での読み込み、setup_windows.ps1 の構文解析(pwsh 7.4)。
 - **未検証**: 実 Krita(5.2 / 6.x)上での動作、実 GPU・実モデル(sam3.1_multiplex.pt)での推論、
   setup_windows.ps1 の実行(この環境は Windows・GPU・Krita 無し、download.pytorch.org 不可)。
 
@@ -138,6 +142,10 @@ Krita (Windows, 公式インストーラ)
   `remove_object`、`close_session`。そのため画像ごとに **対話用・概念用の 2 セッション** を開いている。
 - tracker 用の矩形は角の 2 点(ラベル 2/3)として渡す。
 - 出力: `out_obj_ids`, `out_probs`, `out_binary_masks`, `out_boxes_xywh`。
+- `max_num_objects` に達すると multiplex の `add_sam2_new_points` は警告を出して `outputs=None` を返す
+  (tracker は呼ばれない)。黙って空の選択にならないよう、エンジンはこれをエラーにしてセッションを作り直す。
+- `sam3_tracker_utils` が `sam3.model.edt`(`import triton`)を読み込み時に import するので triton は必須。
+  setup_windows.ps1 は torch 2.N に合う `triton-windows>=3.(N-4),<3.(N-3)` を入れる。
 - multiplex の `add_new_points` は低解像度ロジットを返さない(`low_res_masks=None`)ので、
   `object.__setattr__(tracker_model, "add_new_points", hook)` でフックしてフル解像度ロジットを取得し、
   長辺 1536 に縮小、float16 でキャッシュ。取得できない場合は二値マスクを ±8 のロジットとして代用。
@@ -178,6 +186,11 @@ Krita (Windows, 公式インストーラ)
 
 - Krita 5.2 未満は非対応(flakeTo*Transform が無い)。キャンバス上にエラー表示される。
 - Krita がキャンバス widget のクラス名を変えた場合は検出に失敗する(kritaglue.CANVAS_CLASSES)。
+- 画像の変更検出は 96px サムネイルの CRC。`Document.thumbnail` が遅い(>50ms)巨大文書では Krita が
+  キャッシュしているレイヤーのサムネイル(256px)に切り替えるため、ごく小さな編集は検出されないことがある
+  (その場合もモデルが見る画像が少し古いだけで、選択範囲は現在の文書に作られる)。
+- 複数ウィンドウ: アクティブでないビューのキャンバス上のイベントには反応しない。別ウィンドウのビューを
+  アクティブにしてからクリックすると、そちらに付け替わる。
 - アンチエイリアスされた選択から同じ物体を減算すると縁にごく薄い選択が残る(Krita 標準ツールと同じ挙動)。
 - GPU メモリ: SAM 3.1 + 画像 3 枚 LRU。
 - SAM 3 のモデル利用は SAM License に従う(LICENSE に注記済み)。

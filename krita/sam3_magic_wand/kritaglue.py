@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import zlib
 
 from .qt_compat import QByteArray, QImage, QRectF, Qt, QtWidgets, QTransform, class_name, image_bytes
@@ -128,24 +129,81 @@ def _layer_mode_ok(node) -> bool:
         return False
 
 
+SIGNATURE_BUDGET_S = 0.05  # a document whose full thumbnail is slower than this ...
+_slow_signature_docs: set = set()  # ... is fingerprinted from Krita's cached layer thumbnails
+STRIP_ROWS = 1024  # rows read at a time when a large image is down-scaled
+
+
 def image_signature(doc, merged: bool) -> str:
     """Cheap fingerprint of what the model would see (a small thumbnail):
-    when it changes, the image is captured and sent again."""
+    when it changes, the image is captured and sent again.
+
+    ``Document.thumbnail`` renders a scaled copy of the whole image, which can
+    take a while on very large documents; those fall back to the layer
+    thumbnails Krita keeps cached (coarser, but practically free)."""
+    key = doc_key(doc)
     try:
-        if not merged:
-            node = doc.activeNode()
-            img = node.thumbnail(96, 96) if node is not None else doc.thumbnail(96, 96)
-            src = doc_key(doc) + ":" + (node.uniqueId().toString() if node is not None else "")
+        node = doc.activeNode() if not merged else None
+        src = key + ":" + (node.uniqueId().toString() if node is not None else "merged")
+        if key in _slow_signature_docs:
+            owner = node if node is not None else doc.rootNode()
+            img = owner.thumbnail(256, 256)
         else:
-            img = doc.thumbnail(96, 96)
-            src = doc_key(doc) + ":merged"
+            t0 = time.perf_counter()
+            img = node.thumbnail(96, 96) if node is not None else doc.thumbnail(96, 96)
+            if time.perf_counter() - t0 > SIGNATURE_BUDGET_S:
+                _slow_signature_docs.add(key)
         img = img.convertToFormat(QImage.Format.Format_RGBA8888)
         crc = zlib.crc32(image_bytes(img))
     except Exception as exc:
         log.debug("thumbnail failed: %s", exc)
         crc = 0
-        src = doc_key(doc)
+        src = key
     return f"{src}:{doc.width()}x{doc.height()}:{crc:08x}"
+
+
+def _rgba_bytes(img: QImage) -> bytes:
+    img = img.convertToFormat(QImage.Format.Format_RGBA8888)
+    w, h = img.width(), img.height()
+    data = image_bytes(img)
+    bpl = img.bytesPerLine()
+    if bpl != w * 4:  # never for RGBA8888, but be safe
+        data = b"".join(data[y * bpl : y * bpl + w * 4] for y in range(h))
+    return data
+
+
+def _gray_qimage(gray: bytes, w: int, h: int) -> QImage:
+    stride = (w + 3) & ~3
+    if stride != w:
+        pad = b"\x00" * (stride - w)
+        gray = b"".join(gray[y * w : (y + 1) * w] + pad for y in range(h))
+    return QImage(gray, w, h, stride, QImage.Format.Format_Grayscale8).copy()
+
+
+def _scaled_in_strips(read_strip, W: int, H: int, w: int, h: int) -> bytes:
+    """RGBA bytes of the W x H image down-scaled to w x h, reading it
+    ``STRIP_ROWS`` source rows at a time, so that a huge document never has
+    to exist as one full-size QImage.  ``read_strip(y, rows)`` -> QImage."""
+    k = max(1, int(STRIP_ROWS * h / H))  # output rows per strip
+    parts = []
+    for j0 in range(0, h, k):
+        j1 = min(h, j0 + k)
+        y0 = int(j0 * H / h)
+        y1 = min(H, max(y0 + 1, -(-j1 * H // h)))
+        strip = read_strip(y0, y1 - y0)
+        if strip is None or strip.isNull():
+            raise ValueError("could not read the image")
+        strip = strip.scaled(
+            w, j1 - j0, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
+        parts.append(_rgba_bytes(strip))
+    return b"".join(parts)
+
+
+def _layer_strip_reader(node, W: int, gray: bool):
+    if gray:
+        return lambda y, n: _gray_qimage(bytes(node.projectionPixelData(0, y, W, n))[0::2], W, n)
+    return lambda y, n: QImage(bytes(node.projectionPixelData(0, y, W, n)), W, n, W * 4, QImage.Format.Format_ARGB32).copy()
 
 
 def capture_image(doc, merged: bool, max_side: int):
@@ -157,39 +215,34 @@ def capture_image(doc, merged: bool, max_side: int):
     W, H = int(doc.width()), int(doc.height())
     if W <= 0 or H <= 0:
         raise ValueError("empty document")
-    img = None
+    small = not max_side or max(W, H) <= max_side
+    read_strip = None
     if not merged:
         node = doc.activeNode()
         if _layer_mode_ok(node):
-            data = bytes(node.projectionPixelData(0, 0, W, H))
-            if node.colorModel() == "GRAYA":
-                if not max_side or max(W, H) <= max_side:
+            gray = node.colorModel() == "GRAYA"
+            if small:
+                data = bytes(node.projectionPixelData(0, 0, W, H))
+                if gray:
                     return {"width": W, "height": H, "channels": 2}, data
-                # too large: fall through to the (down-scaled) projection
-            else:
                 # Krita keeps 8-bit RGBA as BGRA in memory = QImage ARGB32 (little endian)
-                if not max_side or max(W, H) <= max_side:
-                    return {"width": W, "height": H, "channels": 4, "order": "bgra"}, data
-                img = QImage(data, W, H, W * 4, QImage.Format.Format_ARGB32).copy()
-    if img is None:
-        img = doc.projection(0, 0, W, H)
-    if img is None or img.isNull():
-        raise ValueError("could not read the image")
+                return {"width": W, "height": H, "channels": 4, "order": "bgra"}, data
+            read_strip = _layer_strip_reader(node, W, gray)
+    if read_strip is None:
+
+        def read_strip(y, n):
+            return doc.projection(0, y, W, n)
+
     params = {"full_width": W, "full_height": H}
-    if max_side and max(W, H) > max_side:
+    if small:
+        img = read_strip(0, H)
+        if img is None or img.isNull():
+            raise ValueError("could not read the image")
+        w, h, data = W, H, _rgba_bytes(img)
+    else:
         s = max_side / float(max(W, H))
-        img = img.scaled(
-            max(1, round(W * s)),
-            max(1, round(H * s)),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-    img = img.convertToFormat(QImage.Format.Format_RGBA8888)
-    w, h = img.width(), img.height()
-    data = image_bytes(img)
-    if img.bytesPerLine() != w * 4:  # never for RGBA8888, but be safe
-        bpl = img.bytesPerLine()
-        data = b"".join(data[y * bpl : y * bpl + w * 4] for y in range(h))
+        w, h = max(1, round(W * s)), max(1, round(H * s))
+        data = _scaled_in_strips(read_strip, W, H, w, h)
     params.update({"width": w, "height": h, "channels": 4})
     return params, data
 

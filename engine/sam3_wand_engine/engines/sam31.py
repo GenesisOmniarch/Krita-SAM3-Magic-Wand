@@ -256,12 +256,20 @@ class Sam31Engine(Engine):
             clear_old_points=True,
             rel_coordinates=True,
         )
-        handle.live_obj_ids.add(int(obj_id))
         logits = self._captured.pop(obj_id, None)
+        out = resp.get("outputs")
+        if logits is None and out is None:
+            # the predictor refuses new objects past max_num_objects and returns
+            # no outputs at all; make that visible instead of an empty mask
+            self._reset_interactive(handle)
+            raise RuntimeError(
+                "SAM 3.1 refused the object (object limit reached); the session was reset, try again"
+            )
+        handle.live_obj_ids.add(int(obj_id))
         if logits is not None:
             return logits
         # fallback: binary mask from the public output
-        out = resp.get("outputs") or {}
+        out = out or {}
         ids = list(np.asarray(out.get("out_obj_ids", [])).tolist())
         if obj_id in ids:
             m = np.asarray(out["out_binary_masks"][ids.index(obj_id)], dtype=bool)

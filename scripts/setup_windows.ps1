@@ -83,7 +83,16 @@ if (-not $Mock) {
 
     Step "SAM 3 and its runtime dependencies"
     Run $VenvPy @("-m", "pip", "install", $Sam3Source)
-    Run $VenvPy @("-m", "pip", "install", "einops", "psutil", "pycocotools", "setuptools<81", "triton-windows", "huggingface_hub")
+    # SAM 3 imports triton at load time; triton-windows 3.N belongs to torch 2.(N+4)
+    $tv = (& $VenvPy -c "import torch; print(torch.__version__.split('+')[0])").Trim()
+    $tparts = $tv.Split(".")
+    $triton = "triton-windows"
+    if ($tparts[0] -eq "2" -and [int]$tparts[1] -ge 6) {
+        $tm = [int]$tparts[1] - 4
+        $triton = "triton-windows>=3.$tm,<3.$($tm + 1)"
+    }
+    Write-Host "    torch $tv -> $triton"
+    Run $VenvPy @("-m", "pip", "install", "einops", "psutil", "pycocotools", "setuptools<81", $triton, "huggingface_hub")
 }
 
 Step "engine (this repository)"

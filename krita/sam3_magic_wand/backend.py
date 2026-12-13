@@ -218,6 +218,10 @@ class EngineClient(QObject):
                 return True
         return False
 
+    def inflight_seconds(self) -> float:
+        r = self._inflight
+        return time.perf_counter() - r.t_sent if r is not None and r.t_sent else 0.0
+
     def busy(self) -> bool:
         return self._inflight is not None and self._inflight.priority < P_HOVER
 

@@ -245,3 +245,27 @@ def test_prepare_warms_up_and_cleans_up(engine):
     types_ = [r["type"] for r in pred.requests]
     assert types_[-3:] == ["start_session", "add_prompt", "remove_object"]
     assert not h.live_obj_ids
+
+
+def test_object_limit_is_reported_not_silent(engine):
+    """At max_num_objects the multiplex predictor returns ``outputs=None``
+    without calling the tracker; that must surface as an error."""
+    from sam3_wand_engine.engines.base import PointPrompt
+
+    pred = engine._created["pred"]
+    real = pred.handle_request
+
+    def refusing(request):
+        if request["type"] == "add_prompt" and request.get("points") is not None:
+            pred.requests.append(request)
+            return {"frame_index": 0, "outputs": None}
+        return real(request)
+
+    pred.handle_request = refusing
+    h = engine.open(np.zeros((40, 60, 3), np.uint8))
+    with pytest.raises(RuntimeError, match="object limit"):
+        engine.predict_points(h, 5, PointPrompt(np.array([[30, 20]], np.float32), np.array([1], np.int32)), False)
+    assert 5 not in h.live_obj_ids and h.interactive_sid is None
+    pred.handle_request = real
+    out = engine.predict_points(h, 5, PointPrompt(np.array([[30, 20]], np.float32), np.array([1], np.int32)), False)
+    assert out.max() > 0
