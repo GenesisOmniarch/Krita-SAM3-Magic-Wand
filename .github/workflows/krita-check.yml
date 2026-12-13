@@ -1,0 +1,32 @@
+# Runs the plug-in inside a real Krita (Ubuntu's package, mock inference) on
+# every push to a work branch: clicks on the canvas, checks Krita's selection
+# and that its marching ants are drawn.
+name: Krita check
+
+on:
+  push:
+    branches: ["claude/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  krita:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Click inside Krita
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends krita python3-pyqt5 python3-scipy python3-pil xvfb xauth
+          mkdir -p ~/.config ~/.local/share/krita/pykrita
+          python3 scripts/build_release.py
+          python3 /usr/share/krita/pykrita/plugin_importer/plugin_importer.py dist/*-krita-plugin.zip ~/.local/share/krita | tee /tmp/import.log
+          printf '\n' >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
+          cat tests/krita_smoke.py >> ~/.local/share/krita/pykrita/sam3_magic_wand/__init__.py
+          printf '[python]\nenable_sam3_magic_wand=true\n' > ~/.config/kritarc
+          /usr/bin/python3 -c "from PIL import Image; i = Image.new('RGB',(200,120),'white'); i.paste('red',(20,20,80,80)); i.save('/tmp/test.ppm')"
+          timeout 120s xvfb-run -a krita --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result || true
+          grep -E "passed|pixels|Error|assert|Traceback" /tmp/result || true
+          grep -F 'Krita toolbox smoke test passed' /tmp/result

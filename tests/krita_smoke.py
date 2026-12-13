@@ -65,8 +65,30 @@ def check_toolbox():
 
         wait_for(lambda: tool.client.state == "ready")
         pos = tool.image_to_widget().map(QtCore.QPointF(50, 50)).toPoint()
+
+        def ants_on_square_edge():
+            """Dark marching-ants pixels Krita drew along the red square's edge
+            (the image itself has only white and red there)."""
+            QTest.qWait(800)
+            img = tool.canvas.grab().toImage()
+            xf = tool.image_to_widget()
+            dark = 0
+            for t in range(26, 75, 2):
+                for ix, iy in ((t, 20), (20, t), (t, 80), (80, t)):
+                    c = xf.map(QtCore.QPointF(ix, iy)).toPoint()
+                    for dx in (-2, -1, 0, 1, 2):
+                        for dy in (-2, -1, 0, 1, 2):
+                            q = c + QtCore.QPoint(dx, dy)
+                            if img.rect().contains(q) and img.pixelColor(q).lightness() < 70:
+                                dark += 1
+            return dark
+
         assert tool.canvas.rect().contains(pos)
         doc = app.activeDocument()
+        QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(200, 200))
+        baseline = ants_on_square_edge()
+        print("Dark pixels before any selection", baseline, flush=True)
+        assert baseline == 0, baseline
         for action in ("intersect", "subtract", "replace"):
             if action != "intersect":
                 tool.finish()
@@ -85,6 +107,33 @@ def check_toolbox():
             assert bytes(sel.pixelData(150, 50, 1, 1))[0] == 0
             assert tool.hover_view() is None and panel.operation.currentData() == action
             print("One click passed", action, sel.x(), sel.y(), sel.width(), sel.height(), flush=True)
+            # the selection must also be visible: Krita draws its marching ants
+            ants = ants_on_square_edge()
+            print("Marching ants pixels", action, ants, flush=True)
+            assert ants > 20, ants
+        # A hand-like click while previews keep the engine busy, in both SAM3 modes.
+        for mode in ("object", "similar"):
+            tool.finish()
+            doc.setSelection(None)
+            panel.mode.group.button(panel.mode.findData(mode)).click()
+            QTest.qWait(100)
+            assert tool.config.get("mode") == mode and doc.selection() is None
+            for i in range(30):
+                QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(30 - i, (i % 3) - 1))
+                QTest.qWait(10)
+            QTest.mousePress(tool.canvas, QtCore.Qt.LeftButton, pos=pos)
+            QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(2, 1))
+            QTest.mouseRelease(tool.canvas, QtCore.Qt.LeftButton, pos=pos + QtCore.QPoint(2, 1))
+            wait_for(lambda: doc.selection() is not None)
+            sel = doc.selection()
+            assert bytes(sel.pixelData(50, 50, 1, 1))[0] > 128
+            assert bytes(sel.pixelData(150, 50, 1, 1))[0] == 0
+            print("Hand-like click passed", mode, sel.x(), sel.y(), sel.width(), sel.height(), flush=True)
+            tool.finish()  # (no prompt markers in the screenshot)
+            ants = ants_on_square_edge()
+            print("Marching ants pixels", mode, ants, flush=True)
+            assert ants > 20, ants
+        panel.mode.group.button(panel.mode.findData("object")).click()
         QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
         QTest.mouseClick(panel.mode.group.button(1), QtCore.Qt.LeftButton)
