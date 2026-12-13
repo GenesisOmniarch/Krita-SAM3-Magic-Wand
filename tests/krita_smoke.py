@@ -255,9 +255,9 @@ def check_toolbox():
                 QTest.qWait(100)
                 panel.operation.group.button(panel.operation.findData(action)).click()
             assert doc.selection() is None
+            tool._hover = None  # wait for a preview made here
             QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(8, 0))
             QTest.mouseMove(tool.canvas, pos)
-            tool._hover = None  # wait for the preview made here
             wait_for(lambda: tool.hover_view() is not None)
             assert doc.selection() is None
             shown = tool._hover["result"], tool._hover["payload"]
