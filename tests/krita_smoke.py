@@ -387,6 +387,9 @@ def check_toolbox():
                 a_found.append(a)
                 p_found.append(p)
             edges.append((side, median(a_found), median(p_found)))
+        print("Canvas geometry", tool.canvas.size(), tool.canvas.mapToGlobal(QtCore.QPoint(0, 0)),
+              "grab", plain.size(), "screen", QtWidgets.QApplication.primaryScreen().geometry(),
+              "square", dev(20, 20), dev(80, 80), flush=True)
         print("Preview edge vs ants (screen px, dpr %s)" % dpr, edges, flush=True)
         assert all(a is not None and p is not None and abs(a - p) <= max(2, dpr * 2) for _, a, p in edges), edges
         panel.mode.group.button(panel.mode.findData("object")).click()
