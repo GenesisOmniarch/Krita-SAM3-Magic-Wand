@@ -14,7 +14,7 @@ jobs:
     continue-on-error: true
     strategy:
       matrix:
-        scale: ['1.5']
+        scale: ['1', '1.5']
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -30,14 +30,14 @@ jobs:
           printf '[python]\nenable_sam3_magic_wand=true\n' > ~/.config/kritarc
           /usr/bin/python3 -c "from PIL import Image; i = Image.new('RGB',(200,120),'white'); i.paste('red',(20,20,80,80)); i.save('/tmp/test.ppm')"
           QT_SCALE_FACTOR=${{ matrix.scale }} timeout 180s xvfb-run -a -s "-screen 0 2400x1500x24" krita --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result || true
-          echo "== RESULT"; grep -aE "^Krita [0-9]|smoke test passed|Preview edge|Preview equals|Canvas |Dark pixels of|assert|Traceback|Error" /tmp/result || true
+          echo "== RESULT"; grep -aE "^Krita [0-9]|smoke test passed|Preview edge|Preview edge vs|Preview equals|Canvas |Dark pixels of|assert|Traceback|Error" /tmp/result || true
 
   krita6:
     runs-on: ubuntu-24.04
     continue-on-error: true
     strategy:
       matrix:
-        scale: ['1.5']
+        scale: ['1', '1.5']
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -65,4 +65,4 @@ jobs:
           /usr/bin/python3 -c "from PIL import Image; i = Image.new('RGB',(200,120),'white'); i.paste('red',(20,20,80,80)); i.save('/tmp/test.ppm')"
           export APPDIR=$PWD/squashfs-root APPIMAGE=$PWD/krita.AppImage  # its Python finds its library from these
           QT_SCALE_FACTOR=${{ matrix.scale }} timeout 240s xvfb-run -a -s "-screen 0 2400x1500x24" squashfs-root/AppRun --nosplash /tmp/test.ppm 2>&1 | tee /tmp/result || true
-          echo "== RESULT"; grep -aE "^Krita [0-9]|smoke test passed|Preview edge|Preview equals|Canvas |Dark pixels of|assert|Traceback|Error" /tmp/result || true
+          echo "== RESULT"; grep -aE "^Krita [0-9]|smoke test passed|Preview edge|Preview edge vs|Preview equals|Canvas |Dark pixels of|assert|Traceback|Error" /tmp/result || true

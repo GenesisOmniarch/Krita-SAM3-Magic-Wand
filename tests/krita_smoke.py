@@ -341,6 +341,8 @@ def check_toolbox():
         QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(250, 250))
         tool.overlay.hide()
         ants_img, dpr = grab()
+        sel = doc.selection()
+        box = (sel.x(), sel.y(), sel.x() + sel.width(), sel.y() + sel.height())
         doc.setSelection(None)
         plain, _ = grab()
         tool.overlay.show()
@@ -390,17 +392,17 @@ def check_toolbox():
         print("Canvas geometry", tool.canvas.size(), tool.canvas.mapToGlobal(QtCore.QPoint(0, 0)),
               "grab", plain.size(), "screen", QtWidgets.QApplication.primaryScreen().geometry(),
               "square", dev(20, 20), dev(80, 80), flush=True)
-        for side, ix, iy, horizontal in (("left", 20, 41, True), ("bottom", 41, 80, False)):
-            cx_, cy_ = dev(ix, iy)
-            rows = []
-            for d in range(-14, 15):
-                q = QtCore.QPoint(cx_ + d, cy_) if horizontal else QtCore.QPoint(cx_, cy_ + d)
-                if plain.rect().contains(q):
-                    rows.append("%d:%s/%s/%s" % (cx_ + d if horizontal else cy_ + d, ants_img.pixelColor(q).name(),
-                                                 plain.pixelColor(q).name(), shown_img.pixelColor(q).name()))
-            print("Canvas pixels across", side, " ".join(rows), flush=True)
-        print("Preview edge vs ants (screen px, dpr %s)" % dpr, edges, flush=True)
-        assert all(a is not None and p is not None and abs(a - p) <= max(2, dpr * 2) for _, a, p in edges), edges
+        # Where the selection's edge maps to on screen: the preview must end
+        # there on every side, and Krita's ants must be drawn there too (a
+        # side may lack visible ants: Krita 6 puts its selection action bar
+        # under the selection, and at 150% the bottom ants may not show).
+        x0, y0, x1, y1 = box
+        expected = {"left": dev(x0, 50)[0], "right": dev(x1, 50)[0], "top": dev(50, y0)[1], "bottom": dev(50, y1)[1]}
+        tol = max(2, int(dpr * 2))
+        edges = [(side, expected[side], a, p) for side, a, p in edges]
+        print("Preview edge vs selection edge vs ants (screen px, dpr %s)" % dpr, edges, flush=True)
+        assert all(p is not None and abs(p - e) <= tol for _, e, a, p in edges), edges
+        assert sum(a is not None and abs(a - e) <= tol for _, e, a, p in edges) >= 3, edges
         panel.mode.group.button(panel.mode.findData("object")).click()
         QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.MouseButton.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
