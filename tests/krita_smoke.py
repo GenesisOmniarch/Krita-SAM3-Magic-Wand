@@ -390,6 +390,15 @@ def check_toolbox():
         print("Canvas geometry", tool.canvas.size(), tool.canvas.mapToGlobal(QtCore.QPoint(0, 0)),
               "grab", plain.size(), "screen", QtWidgets.QApplication.primaryScreen().geometry(),
               "square", dev(20, 20), dev(80, 80), flush=True)
+        for side, ix, iy, horizontal in (("left", 20, 41, True), ("bottom", 41, 80, False)):
+            cx_, cy_ = dev(ix, iy)
+            rows = []
+            for d in range(-14, 15):
+                q = QtCore.QPoint(cx_ + d, cy_) if horizontal else QtCore.QPoint(cx_, cy_ + d)
+                if plain.rect().contains(q):
+                    rows.append("%d:%s/%s/%s" % (cx_ + d if horizontal else cy_ + d, ants_img.pixelColor(q).name(),
+                                                 plain.pixelColor(q).name(), shown_img.pixelColor(q).name()))
+            print("Canvas pixels across", side, " ".join(rows), flush=True)
         print("Preview edge vs ants (screen px, dpr %s)" % dpr, edges, flush=True)
         assert all(a is not None and p is not None and abs(a - p) <= max(2, dpr * 2) for _, a, p in edges), edges
         panel.mode.group.button(panel.mode.findData("object")).click()
