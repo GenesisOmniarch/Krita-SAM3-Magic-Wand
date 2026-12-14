@@ -70,6 +70,7 @@ def enable_file_log() -> str | None:
 
 DRAG_THRESHOLD = 4.0  # screen pixels before a press becomes a box drag
 PREVIEW_SNAP = 3.0  # screen pixels: a click this close to the preview's point takes the preview
+IMAGE_CHECK_S = 0.5  # while the pointer is on the canvas: did the image change (layers shown/hidden ...)?
 
 ET = QEvent.Type
 MOUSE_EVENTS = {ET.MouseButtonPress, ET.MouseButtonRelease, ET.MouseMove, ET.MouseButtonDblClick}
@@ -111,6 +112,12 @@ def op_for(shift: bool, alt: bool) -> str:
 
 def object_key(o: dict, post: dict) -> str:
     return json.dumps([o, post], sort_keys=True)
+
+
+def mask_key(o: dict, post: dict) -> str:
+    """What an object's mask depends on: its prompts and the post-processing
+    (not its id, nor how it is combined with the selection)."""
+    return json.dumps([{k: v for k, v in o.items() if k not in ("id", "op")}, post], sort_keys=True)
 
 
 class ImageRef:
@@ -186,6 +193,7 @@ class MagicWandTool(QObject):
         self._tracking_before = None
         self._hover_errors = 0
         self._boundary_cache = None
+        self._image_checked = 0.0
         self._cursor_before = None  # the canvas cursor of Krita's tool, put back when the tool is off
         self.hide_native_outline = True  # keep the Krita tool's own outline (e.g. a brush circle) away
         self._outline_parked = False  # Krita's tool was last told the pointer is far off the canvas
@@ -639,7 +647,7 @@ class MagicWandTool(QObject):
                     # A slight horizontal/vertical slip is still a click.
                     self.click(a.x(), a.y(), False, shift, alt, ctrl)
             elif self._inside_image(a):
-                pv = self._preview_for(shown, p["wpos"], "point")
+                pv = self._preview_for(shown, p["wpos"], "point", a)
                 if pv is not None:
                     a = QPointF(pv["point"][0], pv["point"][1])
                     self._click_preview = pv
@@ -648,14 +656,36 @@ class MagicWandTool(QObject):
             self._click_preview = None
         self._update_overlay()
 
+    def _preview_for(self, shown, wpos, kind, ipt=None):
+        """The shown preview, if this click/drag takes it: what is shown is
+        what is selected.  A click takes it when it lands on the shown area
+        (the preview may still be catching up with the pointer) or next to
+        the point it was made for; a drag when it ends where the preview's
+        box ended.  A preview made with other settings is never taken."""
+        if shown is None or shown["kind"] != kind or shown["settings"] != self._preview_settings():
+            return None
+        if distance(QPointF(wpos), shown["wpos"]) <= PREVIEW_SNAP:
+            return shown
+        if kind == "point" and ipt is not None and self._preview_covers(shown, ipt):
+            return shown
+        return None
+
     @staticmethod
-    def _preview_for(shown, wpos, kind):
-        """The shown preview if it was made where this click/drag ended."""
-        if shown is None or shown["kind"] != kind:
-            return None
-        if distance(QPointF(wpos), shown["wpos"]) > PREVIEW_SNAP:
-            return None
-        return shown
+    def _preview_covers(shown, ipt) -> bool:
+        r = shown["result"]
+        if r.get("empty"):
+            return False
+        x, y = int(ipt.x()) - r["x"], int(ipt.y()) - r["y"]
+        if not (0 <= x < r["width"] and 0 <= y < r["height"]):
+            return False
+        return shown["payload"][y * r["width"] + x] > 0
+
+    def _preview_settings(self) -> str:
+        """Everything a preview depends on besides the pointer and the image."""
+        c = self.config
+        keys = ("mode", "operation", "sensitivity", "min_score", "limit_selection", "contiguous", "boundary",
+                "tolerance", "spread", "gap", "sample", "labels")
+        return json.dumps([[c.get(k) for k in keys], c.post_params()], sort_keys=True, default=str)
 
     def _clip_box(self, box):
         doc = self._doc()
@@ -1064,7 +1094,7 @@ class MagicWandTool(QObject):
         """Use the shown preview as the mask of the object just clicked, when it
         was made for exactly this object: what was shown is what is selected."""
         pv = self._click_preview
-        if pv is None or pv["key"] != key or pv["image_id"] != s.image.image_id:
+        if pv is None or pv["mask_key"] != mask_key(o, self.config.post_params()) or pv["image_id"] != s.image.image_id:
             return False
         if pv["boundary"] != zlib.crc32(self._boundary_mask(o, s.image)):
             return False
@@ -1317,6 +1347,8 @@ class MagicWandTool(QObject):
             "box": box,
             "wpos": QPointF(wpos),
             "key": object_key(obj, post),
+            "mask_key": mask_key(obj, post),
+            "settings": self._preview_settings(),
             "image_id": img.image_id,
             "boundary": zlib.crc32(boundary),
             "limit": self._limit_selection(new_session),
@@ -1474,11 +1506,40 @@ class MagicWandTool(QObject):
         flashing = bool(self._message[0]) and time.monotonic() < self._message[2] + 0.2
         if k != self._last_xform and self._last_xform is not None:
             self._refresh_hover_request()
+        self._check_preview_current()
         if k != self._last_xform or animating or flashing:
             self._last_xform = k
             self._update_overlay()
         if self.client.state in (STARTING, LOADING):
             self.statusChanged.emit(*self.status_text())
+
+    def _check_preview_current(self) -> None:
+        """A preview made with other settings, or on an image that changed
+        since, is not what a click would select: drop it and make it again."""
+        if self._mouse_wpos is None or (self._hover is None and self._hover_want is None):
+            return
+        h = self._hover
+        stale = h is not None and h["settings"] != self._preview_settings()
+        now = time.monotonic()
+        if not stale and now - self._image_checked >= IMAGE_CHECK_S and self.image is not None:
+            self._image_checked = now
+            img = self._sync_image()
+            stale = img is not None and h is not None and h["image_id"] != img.image_id
+        if stale:
+            log.info("preview is out of date: made again")
+            self._remake_preview()
+
+    def _remake_preview(self) -> None:
+        self._hover_gen += 1  # (a result still on its way is out of date too)
+        self._hover = None
+        self._hover_sent_wpos = None
+        self._hover_want = None
+        if self._mouse_wpos is not None and self._press is None:
+            ipt = self.widget_to_image(self._mouse_wpos)
+            if ipt is not None and self._inside_image(ipt):
+                self._hover_want = (ipt, QPointF(self._mouse_wpos))
+                self._hover_timer.start(0)
+        self._update_overlay()
 
     def _update_overlay(self) -> None:
         if self.overlay is not None:

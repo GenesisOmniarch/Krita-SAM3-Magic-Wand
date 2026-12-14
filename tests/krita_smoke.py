@@ -315,6 +315,52 @@ def check_toolbox():
             ants = ants_on_square_edge()
             print("Marching ants pixels", mode, ants, flush=True)
             assert ants > 20, ants
+        # Where the preview is drawn on screen: over exactly the pixels that
+        # get selected, i.e. its edge is where Krita draws the marching ants.
+        def grab():
+            QTest.qWait(600)
+            top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
+            pix = QtWidgets.QApplication.primaryScreen().grabWindow(
+                0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height())
+            return pix.toImage(), pix.devicePixelRatio()
+
+        def first_change(a, b, start, step, fixed, horizontal):
+            n = a.width() if horizontal else a.height()
+            i = start
+            while 0 <= i < n:
+                q = QtCore.QPoint(i, fixed) if horizontal else QtCore.QPoint(fixed, i)
+                ca, cb = a.pixelColor(q), b.pixelColor(q)
+                if max(abs(ca.red() - cb.red()), abs(ca.green() - cb.green()), abs(ca.blue() - cb.blue())) > 12:
+                    return i
+                i += step
+            return None
+
+        QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(8, 0))
+        tool.overlay.hide()
+        ants_img, dpr = grab()
+        doc.setSelection(None)
+        plain, _ = grab()
+        tool.overlay.show()
+        tool._hover = None
+        QTest.mouseMove(tool.canvas, pos)
+        wait_for(lambda: tool.hover_view() is not None)
+        shown_img, _ = grab()
+        xf = tool.image_to_widget()
+
+        def dev(ix, iy):
+            q = xf.map(QtCore.QPointF(ix, iy))
+            return int(q.x() * dpr), int(q.y() * dpr)
+
+        cx, cy = dev(50, 50)
+        edges = []
+        # scan from 12 image pixels outside each edge of the square inwards
+        for horizontal, fixed, start, step in ((True, cy, dev(8, 50)[0], 1), (True, cy, dev(92, 50)[0], -1),
+                                               (False, cx, dev(50, 8)[1], 1), (False, cx, dev(50, 92)[1], -1)):
+            a = first_change(ants_img, plain, start, step, fixed, horizontal)
+            p = first_change(shown_img, plain, start, step, fixed, horizontal)
+            edges.append((a, p))
+        print("Preview edge vs ants (screen px, dpr %s)" % dpr, edges, flush=True)
+        assert all(a is not None and p is not None and abs(a - p) <= 2 for a, p in edges), edges
         panel.mode.group.button(panel.mode.findData("object")).click()
         QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.MouseButton.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"
