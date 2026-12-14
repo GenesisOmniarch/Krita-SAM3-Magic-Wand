@@ -121,8 +121,9 @@ def check_toolbox():
             QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(250, 250))  # keep the cursor outline away
             QTest.qWait(800)
             top = tool.canvas.mapToGlobal(QtCore.QPoint(0, 0))
-            img = QtWidgets.QApplication.primaryScreen().grabWindow(
-                0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height()).toImage()
+            pix = QtWidgets.QApplication.primaryScreen().grabWindow(
+                0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height())
+            img, dpr = pix.toImage(), pix.devicePixelRatio()  # device pixels when scaled
             xf = tool.image_to_widget()
             dark = 0
             # Cross each edge pixel by pixel on screen (the ants are 1 px thin,
@@ -130,7 +131,7 @@ def check_toolbox():
             # the square, its edge being smoothed.  Count the crossings with ants.
             for t in range(26, 75, 2):
                 for ix, iy, horizontal in ((t, 20, True), (20, t, False), (t, 80, True), (80, t, False)):
-                    c = xf.map(QtCore.QPointF(ix, iy)).toPoint()
+                    c = (xf.map(QtCore.QPointF(ix, iy)) * dpr).toPoint()
                     for d in range(-15, 16):
                         q = c + (QtCore.QPoint(0, d) if horizontal else QtCore.QPoint(d, 0))
                         if img.rect().contains(q) and img.pixelColor(q).lightness() < 70:
@@ -324,18 +325,20 @@ def check_toolbox():
                 0, top.x(), top.y(), tool.canvas.width(), tool.canvas.height())
             return pix.toImage(), pix.devicePixelRatio()
 
-        def first_change(a, b, start, step, fixed, horizontal):
-            n = a.width() if horizontal else a.height()
-            i = start
-            while 0 <= i < n:
-                q = QtCore.QPoint(i, fixed) if horizontal else QtCore.QPoint(fixed, i)
-                ca, cb = a.pixelColor(q), b.pixelColor(q)
-                if max(abs(ca.red() - cb.red()), abs(ca.green() - cb.green()), abs(ca.blue() - cb.blue())) > 12:
-                    return i
-                i += step
-            return None
+        def differs(a, b, q):
+            ca, cb = a.pixelColor(q), b.pixelColor(q)
+            return max(abs(ca.red() - cb.red()), abs(ca.green() - cb.green()), abs(ca.blue() - cb.blue())) > 12
 
-        QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(8, 0))
+        def along(start, stop, fixed, horizontal):
+            step = 1 if stop > start else -1
+            for i in range(start, stop + step, step):
+                yield i, (QtCore.QPoint(i, fixed) if horizontal else QtCore.QPoint(fixed, i))
+
+        def median(values):
+            values = sorted(v for v in values if v is not None)
+            return values[len(values) // 2] if values else None
+
+        QTest.mouseMove(tool.canvas, pos + QtCore.QPoint(250, 250))
         tool.overlay.hide()
         ants_img, dpr = grab()
         doc.setSelection(None)
@@ -351,16 +354,41 @@ def check_toolbox():
             q = xf.map(QtCore.QPointF(ix, iy))
             return int(q.x() * dpr), int(q.y() * dpr)
 
-        cx, cy = dev(50, 50)
         edges = []
-        # scan from 12 image pixels outside each edge of the square inwards
-        for horizontal, fixed, start, step in ((True, cy, dev(8, 50)[0], 1), (True, cy, dev(92, 50)[0], -1),
-                                               (False, cx, dev(50, 8)[1], 1), (False, cx, dev(50, 92)[1], -1)):
-            a = first_change(ants_img, plain, start, step, fixed, horizontal)
-            p = first_change(shown_img, plain, start, step, fixed, horizontal)
-            edges.append((a, p))
+        # From inside the square (image 30 px in from each edge) out to 12
+        # image px beyond it, on many lines across the edge: the ants are the
+        # first change (they are dashed, hence many lines), the preview's
+        # edge the last pixel it tints.  Outside the square Krita 6 may put
+        # its selection action bar, so nothing there is taken for ants.
+        for side in ("left", "right", "top", "bottom"):
+            horizontal = side in ("left", "right")
+            a_found, p_found = [], []
+            for t in range(32, 69, 3):
+                if side == "left":
+                    (x0, y0), (x1, _), fixed = dev(50, t), dev(8, t), dev(50, t)[1]
+                    start, stop = x0, x1
+                elif side == "right":
+                    (x0, y0), (x1, _), fixed = dev(50, t), dev(92, t), dev(50, t)[1]
+                    start, stop = x0, x1
+                elif side == "top":
+                    (x0, y0), (_, y1), fixed = dev(t, 50), dev(t, 8), dev(t, 50)[0]
+                    start, stop = y0, y1
+                else:
+                    (x0, y0), (_, y1), fixed = dev(t, 50), dev(t, 92), dev(t, 50)[0]
+                    start, stop = y0, y1
+                a = p = None
+                for i, q in along(start, stop, fixed, horizontal):
+                    if not plain.rect().contains(q):
+                        break
+                    if a is None and differs(ants_img, plain, q):
+                        a = i
+                    if differs(shown_img, plain, q):
+                        p = i
+                a_found.append(a)
+                p_found.append(p)
+            edges.append((side, median(a_found), median(p_found)))
         print("Preview edge vs ants (screen px, dpr %s)" % dpr, edges, flush=True)
-        assert all(a is not None and p is not None and abs(a - p) <= 2 for a, p in edges), edges
+        assert all(a is not None and p is not None and abs(a - p) <= max(2, dpr * 2) for _, a, p in edges), edges
         panel.mode.group.button(panel.mode.findData("object")).click()
         QTest.mouseClick(panel.operation.group.button(2), QtCore.Qt.MouseButton.LeftButton)
         assert app.readSetting("KisToolSelectBase", "selectionAction", "") == "1"

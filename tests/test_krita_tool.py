@@ -1011,3 +1011,89 @@ def test_canvas_shows_kritas_magic_wand_cursor(rig):
     assert len(rig.canvas.moves) == 1 and rig.canvas.moves[0].x() < -1000
     rig.tool.set_active(False)
     assert rig.canvas.cursor().shape() == Qt.CrossCursor
+
+
+def as_selection(a):
+    s = fake_krita.Selection()
+    s.a = np.array(a, np.uint8)
+    return s
+
+
+@pytest.mark.parametrize("mode", ["object", "similar", "color", "boundary"])
+@pytest.mark.parametrize("mods, combine", [(Qt.ShiftModifier, "add"), (Qt.AltModifier, "subtract"),
+                                            (Qt.ShiftModifier | Qt.AltModifier, "intersect")],
+                         ids=["add", "subtract", "intersect"])
+def test_every_operation_applies_exactly_the_shown_preview(rig, mode, mods, combine, caplog):
+    rig.config.set("mode", mode)
+    before = np.zeros(fake_krita.Selection.shape, np.uint8)
+    before[30:70, 40:160] = 255  # across both squares
+    rig.doc.setSelection(as_selection(before))
+    start(rig)
+    hover_until_shown(rig, 50, 50, mods)
+    shown = preview_plane(rig)
+    assert shown[50, 50] > 0
+    with caplog.at_level(logging.INFO, logger="sam3_magic_wand.tool"):
+        rig.click(50, 50, mods=mods)
+    assert "taken from the preview" in caplog.text
+    want = as_selection(before)
+    getattr(want, combine)(as_selection(shown))
+    got = rig.doc.selection()
+    np.testing.assert_array_equal(got.a if got is not None else np.zeros_like(want.a), want.a)
+
+
+def test_changed_settings_remake_the_preview(rig):
+    rig.config.set("mode", "color")
+    start(rig)
+    hover_until_shown(rig, 50, 50)
+    first = preview_plane(rig)
+    rig.config.set("tolerance", 200)  # from now on the grey around is similar too
+    rig.tool._on_tick()
+    assert rig.tool._hover is None  # the old preview is not shown any more
+    wait(lambda: rig.tool._hover is not None)
+    rig.settle()
+    shown = preview_plane(rig)
+    assert shown.sum() > first.sum()
+    rig.click(50, 50)
+    np.testing.assert_array_equal(rig.doc.selection().a, shown)
+
+
+def test_changed_image_remakes_the_preview(rig):
+    rig.config.set("mode", "color")
+    start(rig)
+    hover_until_shown(rig, 50, 50)
+    first = preview_plane(rig)
+    rig.doc.rgba[20:80, 80:100, :3] = (220, 40, 40)  # the red square is painted wider
+    rig.tool._image_checked = 0.0
+    rig.tool._on_tick()
+    wait(lambda: rig.tool._hover is not None)
+    rig.settle()
+    shown = preview_plane(rig)
+    assert shown[50, 90] > 0 and not first[50, 90]
+    rig.click(50, 50)
+    np.testing.assert_array_equal(rig.doc.selection().a, shown)
+
+
+@pytest.mark.parametrize("mode", ["object", "similar", "color", "boundary"])
+def test_click_on_the_shown_area_takes_it_while_the_preview_catches_up(rig, mode, caplog):
+    rig.config.set("mode", mode)
+    start(rig)
+    hover_until_shown(rig, 30, 30)
+    shown = preview_plane(rig)
+    assert shown[70, 70] > 0
+    # the pointer jumps and clicks before the preview for there is back
+    with caplog.at_level(logging.INFO, logger="sam3_magic_wand.tool"):
+        rig.click(70, 70)
+    assert "taken from the preview" in caplog.text
+    np.testing.assert_array_equal(rig.doc.selection().a, shown)
+
+
+def test_shift_pressed_just_before_the_click_keeps_the_preview(rig, caplog):
+    start(rig)
+    rig.click(150, 50)  # something selected already
+    before = rig.doc.selection().a.copy()
+    hover_until_shown(rig, 50, 50)  # no modifier yet
+    shown = preview_plane(rig)
+    with caplog.at_level(logging.INFO, logger="sam3_magic_wand.tool"):
+        rig.click(50, 50, mods=Qt.ShiftModifier)
+    assert "taken from the preview" in caplog.text
+    np.testing.assert_array_equal(rig.doc.selection().a, np.maximum(before, shown))
